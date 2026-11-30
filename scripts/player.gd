@@ -21,7 +21,7 @@ var shield: int = 0
 var facing: Vector2 = Vector2.UP
 var move_input: Vector2 = Vector2.ZERO
 var fire_held: bool = false
-var auto_fire_enabled: bool = false
+var auto_fire_enabled: bool = true
 var special_pressed: bool = false
 var special_charge: float = 0.0
 var overdrive_timer: float = 0.0
@@ -236,7 +236,7 @@ func _clamp_to_arena() -> void:
 
 func _find_target() -> Node2D:
 	var nearest: Node2D = null
-	var best := 490.0 * 490.0
+	var best := 760.0 * 760.0
 	for e in get_tree().get_nodes_in_group("enemies"):
 		if not is_instance_valid(e) or e.get("alive") == false:
 			continue

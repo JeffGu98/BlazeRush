@@ -3,7 +3,7 @@ extends Node2D
 enum State { TITLE, PLAYING, UPGRADE_CHOICE, WAVE_CLEAR, PAUSED, GAMEOVER }
 
 const WAVE_BREAK := 0.90
-const PAD_HEIGHT := 280.0
+const PAD_HEIGHT := 252.0
 const ENEMY_SCENE: PackedScene = preload("res://scenes/enemy.tscn")
 
 var state: State = State.TITLE
@@ -41,26 +41,53 @@ var _banner_tween: Tween
 var _safe_top: float = 0.0
 var _safe_bottom: float = 0.0
 
-# Dynamic HUD & Overlay controls
+# Redesigned UI nodes
+var _hud_bar: Panel
+var _hp_meter: UiTheme.HpMeter
 var _hp_text: Label
+var _hud_score: Label
+var _hud_wave: Label
+var _combo_pill: Panel
+var _combo_text: Label
 var _combo_bar: ProgressBar
-var _overdrive_pill: Label
+var _overdrive_pill: Panel
+var _overdrive_text: Label
 var _boss_box: Panel
 var _boss_bar: ProgressBar
 var _boss_label: Label
+var _boss_hp_label: Label
+var _banner_ribbon: Panel
+var _banner_text: Label
+
+var _title_top_bar: Control
+var _title_hero: VBoxContainer
+var _title_stat_vals: Array[Label] = []
+var _title_toggles: Array[Button] = []
+var _ship_buttons: Array[Button] = []
+var _ship_previews: Array[UiTheme.ShipPreview] = []
+var _ship_trait_panel: Panel
+var _ship_trait_label: Label
+var _version_pill: Panel
+
 var _upgrade_panel: Control
+var _upgrade_stack: VBoxContainer
+var _upgrade_eyebrow: Label
 var _upgrade_heading: Label
-var _upgrade_subtitle: Label
 var _upgrade_cards_box: VBoxContainer
 var _upgrade_reroll_btn: Button
 var _upgrade_build_label: Label
-var _title_toggles: Array[Button] = []
+
+var _pause_card: Panel
+var _pause_meta: Label
 var _pause_toggles: Array[Button] = []
-var _ship_buttons: Array[Button] = []
-var _ship_box: HBoxContainer
-var _ship_trait_label: Label
 var _pause_build_label: Label
+
+var _over_card: Panel
+var _over_badge_pill: Panel
 var _over_badge: Label
+var _over_ship_sub: Label
+var _over_stat_vals: Array[Label] = []
+var _over_stat_subs: Array[Label] = []
 var _over_build_label: Label
 var _over_title_btn: Button
 
@@ -71,6 +98,7 @@ var _over_title_btn: Button
 @onready var arena_border: Line2D = $World/ArenaBorder
 @onready var pad: VirtualPad = $UI/VirtualPad
 @onready var hud: CanvasLayer = $UI
+@onready var hud_root: Control = $UI/HUD
 @onready var hp_bar: ProgressBar = $UI/HUD/HpBar
 @onready var hp_tag: Label = $UI/HUD/HpTag
 @onready var special_bar: ProgressBar = $UI/HUD/SpecialBar
@@ -103,16 +131,18 @@ func _ready() -> void:
 	world.add_child(vfx)
 	world.move_child(vfx, arena_poly.get_index() + 2)
 
-	_build_version_label()
-	_build_hud_extras()
+	_apply_global_ui_theme()
+	_build_hud_ui()
+	_build_banner_ribbon()
+	_build_title_ui()
 	_build_upgrade_overlay()
-	_polish_title_and_menus()
+	_build_pause_ui()
+	_build_gameover_ui()
 	_layout_for_viewport()
 	get_viewport().size_changed.connect(_layout_for_viewport)
 
 	player.arena_rect = arena
-	player.auto_fire_enabled = SaveData.auto_fire
-	pad.set_auto_fire(SaveData.auto_fire)
+	player.auto_fire_enabled = true
 	player.reset_state(arena.get_center(), upgrades)
 	player.died.connect(_on_player_died)
 	player.hurt.connect(_on_player_hurt)
@@ -120,7 +150,6 @@ func _ready() -> void:
 	player.special_changed.connect(_on_special_changed)
 	player.overdrive_changed.connect(_on_overdrive_changed)
 	pad.controls_changed.connect(_on_controls)
-	pad.auto_fire_toggled.connect(_on_auto_fire_toggled)
 
 	btn_start.pressed.connect(_start_game)
 	btn_retry.pressed.connect(_start_game)
@@ -132,6 +161,7 @@ func _ready() -> void:
 
 	flash.modulate.a = 0.0
 	banner.visible = false
+	_banner_ribbon.visible = false
 	_show_title()
 
 	if DisplayServer.get_name() != "headless":
@@ -141,6 +171,709 @@ func _ready() -> void:
 		update_checker.start(title_panel)
 	set_process(true)
 
+
+func _apply_global_ui_theme() -> void:
+	var theme := UiTheme.make_theme()
+	for root_ctrl in [hud_root, title_panel, pause_panel, over_panel, pad]:
+		if root_ctrl != null:
+			root_ctrl.theme = theme
+
+
+# ---------------------------------------------------------------------------
+# UI Construction
+# ---------------------------------------------------------------------------
+
+func _build_hud_ui() -> void:
+	# Hide legacy plain bars; keep nodes intact for compatibility.
+	for old in [hp_bar, hp_tag, special_bar, sp_tag, score_label, wave_label, combo_label]:
+		old.visible = false
+
+	_hud_bar = Panel.new()
+	_hud_bar.name = "HudBar"
+	_hud_bar.add_theme_stylebox_override("panel", UiTheme.make_glass_box(
+		Color(0.075, 0.07, 0.135, 0.90),
+		Color(1.0, 0.52, 0.22, 0.28),
+		16, 1, 8
+	))
+	hud_root.add_child(_hud_bar)
+
+	var margin := MarginContainer.new()
+	margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	margin.add_theme_constant_override("margin_left", 16)
+	margin.add_theme_constant_override("margin_right", 14)
+	margin.add_theme_constant_override("margin_top", 10)
+	margin.add_theme_constant_override("margin_bottom", 10)
+	_hud_bar.add_child(margin)
+
+	var hbox := HBoxContainer.new()
+	hbox.add_theme_constant_override("separation", 12)
+	margin.add_child(hbox)
+
+	# Left: HP label + segmented glowing HP cells
+	var hp_col := VBoxContainer.new()
+	hp_col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	hp_col.size_flags_stretch_ratio = 1.15
+	hp_col.alignment = BoxContainer.ALIGNMENT_CENTER
+	hp_col.add_theme_constant_override("separation", 4)
+	hbox.add_child(hp_col)
+
+	_hp_text = Label.new()
+	_hp_text.text = "生命 5/5"
+	UiTheme.style_label(_hp_text, 14, UiTheme.TEXT_SECONDARY, true)
+	hp_col.add_child(_hp_text)
+
+	_hp_meter = UiTheme.HpMeter.new()
+	_hp_meter.custom_minimum_size = Vector2(140, 22)
+	_hp_meter.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	hp_col.add_child(_hp_meter)
+
+	# Center: Big score + Wave pill
+	var mid_col := VBoxContainer.new()
+	mid_col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	mid_col.size_flags_stretch_ratio = 1.1
+	mid_col.alignment = BoxContainer.ALIGNMENT_CENTER
+	mid_col.add_theme_constant_override("separation", 0)
+	hbox.add_child(mid_col)
+
+	_hud_score = Label.new()
+	_hud_score.text = "0"
+	_hud_score.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	UiTheme.style_label(_hud_score, 28, UiTheme.TEXT_PRIMARY, true, true)
+	mid_col.add_child(_hud_score)
+
+	_hud_wave = Label.new()
+	_hud_wave.text = "第 1 波"
+	_hud_wave.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	UiTheme.style_label(_hud_wave, 14, UiTheme.ACCENT_CYAN, true)
+	mid_col.add_child(_hud_wave)
+
+	# Right: Pause button reparented cleanly inside the top glass HUD bar!
+	var right_wrap := HBoxContainer.new()
+	right_wrap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	right_wrap.size_flags_stretch_ratio = 0.65
+	right_wrap.alignment = BoxContainer.ALIGNMENT_END
+	hbox.add_child(right_wrap)
+
+	btn_pause.reparent(right_wrap, false)
+	btn_pause.text = "II"
+	btn_pause.custom_minimum_size = Vector2(52, 48)
+	btn_pause.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	btn_pause.add_theme_font_size_override("font_size", 20)
+	UiTheme.style_secondary_button(btn_pause, UiTheme.BG_CARD_ALT, Color(1.0, 0.56, 0.24, 0.42), 12)
+
+	# Combo glass capsule
+	_combo_pill = Panel.new()
+	_combo_pill.visible = false
+	_combo_pill.add_theme_stylebox_override("panel", UiTheme.make_glass_box(
+		Color(0.14, 0.09, 0.06, 0.88),
+		Color(1.0, 0.78, 0.26, 0.68),
+		14, 1, 6
+	))
+	hud_root.add_child(_combo_pill)
+
+	var cm := MarginContainer.new()
+	cm.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	cm.add_theme_constant_override("margin_left", 14)
+	cm.add_theme_constant_override("margin_right", 14)
+	cm.add_theme_constant_override("margin_top", 5)
+	cm.add_theme_constant_override("margin_bottom", 6)
+	_combo_pill.add_child(cm)
+
+	var cv := VBoxContainer.new()
+	cv.add_theme_constant_override("separation", 4)
+	cm.add_child(cv)
+
+	_combo_text = Label.new()
+	_combo_text.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	UiTheme.style_label(_combo_text, 16, UiTheme.ACCENT_GOLD, true)
+	cv.add_child(_combo_text)
+
+	_combo_bar = ProgressBar.new()
+	_combo_bar.custom_minimum_size = Vector2(0, 5)
+	_combo_bar.max_value = 100.0
+	_combo_bar.show_percentage = false
+	var cbg := StyleBoxFlat.new()
+	cbg.bg_color = Color(0.20, 0.14, 0.10, 0.9)
+	cbg.set_corner_radius_all(3)
+	var cfill := StyleBoxFlat.new()
+	cfill.bg_color = UiTheme.ACCENT_GOLD
+	cfill.set_corner_radius_all(3)
+	_combo_bar.add_theme_stylebox_override("background", cbg)
+	_combo_bar.add_theme_stylebox_override("fill", cfill)
+	cv.add_child(_combo_bar)
+
+	# Overdrive capsule
+	_overdrive_pill = Panel.new()
+	_overdrive_pill.visible = false
+	_overdrive_pill.add_theme_stylebox_override("panel", UiTheme.make_glass_box(
+		Color(0.20, 0.14, 0.04, 0.92),
+		Color(1.0, 0.88, 0.30, 0.85),
+		14, 2, 8
+	))
+	hud_root.add_child(_overdrive_pill)
+
+	_overdrive_text = Label.new()
+	_overdrive_text.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_overdrive_text.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_overdrive_text.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	UiTheme.style_label(_overdrive_text, 16, UiTheme.ACCENT_GOLD, true)
+	_overdrive_pill.add_child(_overdrive_text)
+
+	# Boss armored health bar
+	_boss_box = Panel.new()
+	_boss_box.visible = false
+	_boss_box.add_theme_stylebox_override("panel", UiTheme.make_glass_box(
+		Color(0.14, 0.05, 0.09, 0.92),
+		Color(1.0, 0.32, 0.24, 0.82),
+		12, 2, 10
+	))
+	hud_root.add_child(_boss_box)
+
+	var bm := MarginContainer.new()
+	bm.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	bm.add_theme_constant_override("margin_left", 14)
+	bm.add_theme_constant_override("margin_right", 14)
+	bm.add_theme_constant_override("margin_top", 6)
+	bm.add_theme_constant_override("margin_bottom", 8)
+	_boss_box.add_child(bm)
+
+	var bv := VBoxContainer.new()
+	bv.add_theme_constant_override("separation", 5)
+	bm.add_child(bv)
+
+	var bh := HBoxContainer.new()
+	bv.add_child(bh)
+
+	_boss_label = Label.new()
+	_boss_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	UiTheme.style_label(_boss_label, 15, Color(1.0, 0.80, 0.45), true)
+	bh.add_child(_boss_label)
+
+	_boss_hp_label = Label.new()
+	_boss_hp_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	UiTheme.style_label(_boss_hp_label, 14, UiTheme.TEXT_PRIMARY, true)
+	bh.add_child(_boss_hp_label)
+
+	_boss_bar = ProgressBar.new()
+	_boss_bar.custom_minimum_size = Vector2(0, 12)
+	_boss_bar.show_percentage = false
+	var bb_bg := StyleBoxFlat.new()
+	bb_bg.bg_color = Color(0.24, 0.08, 0.12, 0.92)
+	bb_bg.set_corner_radius_all(5)
+	var bb_fill := StyleBoxFlat.new()
+	bb_fill.bg_color = Color(1.0, 0.30, 0.22, 1.0)
+	bb_fill.set_corner_radius_all(5)
+	_boss_bar.add_theme_stylebox_override("background", bb_bg)
+	_boss_bar.add_theme_stylebox_override("fill", bb_fill)
+	bv.add_child(_boss_bar)
+
+
+func _build_banner_ribbon() -> void:
+	_banner_ribbon = Panel.new()
+	_banner_ribbon.name = "BannerRibbon"
+	_banner_ribbon.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_banner_ribbon.visible = false
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color(0.08, 0.06, 0.14, 0.88)
+	style.border_width_top = 2
+	style.border_width_bottom = 2
+	style.border_color = Color(1.0, 0.72, 0.26, 0.82)
+	_banner_ribbon.add_theme_stylebox_override("panel", style)
+	hud.add_child(_banner_ribbon)
+
+	_banner_text = Label.new()
+	_banner_text.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_banner_text.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_banner_text.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	UiTheme.style_label(_banner_text, 30, UiTheme.ACCENT_GOLD, true, true)
+	_banner_ribbon.add_child(_banner_text)
+
+
+func _build_title_ui() -> void:
+	var dim := title_panel.get_node_or_null("Dim") as ColorRect
+	if dim:
+		dim.color = UiTheme.BG_DIM
+	# Hide legacy flat nodes we replace with structured layout
+	for name_str in ["TitleLabel", "Sub", "BestLabel"]:
+		var n := title_panel.get_node_or_null(name_str)
+		if n:
+			n.visible = false
+
+	# Top bar: 3 settings pills on left, VersionLabel pill on right
+	_title_top_bar = Control.new()
+	_title_top_bar.name = "TitleTopBar"
+	title_panel.add_child(_title_top_bar)
+
+	_title_toggles = _create_setting_row(_title_top_bar, Vector2.ZERO)
+
+	var version := str(ProjectSettings.get_setting("application/config/version", "")).strip_edges()
+	var ver_str := (version if version.begins_with("v") or version.begins_with("V") else "v%s" % version) if not version.is_empty() else ""
+	_version_pill = Panel.new()
+	_version_pill.size = Vector2(92, 36)
+	_version_pill.add_theme_stylebox_override("panel", UiTheme.make_glass_box(
+		Color(0.10, 0.09, 0.18, 0.88),
+		Color(0.55, 0.58, 0.78, 0.36),
+		12, 1, 0
+	))
+	_title_top_bar.add_child(_version_pill)
+
+	# Keep exact node path UI/Title/VersionLabel for tests & consistency!
+	var ver_lbl := Label.new()
+	ver_lbl.name = "VersionLabel"
+	ver_lbl.text = ver_str
+	ver_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	ver_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	ver_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	UiTheme.style_label(ver_lbl, 15, UiTheme.TEXT_SECONDARY, true)
+	title_panel.add_child(ver_lbl)
+
+	# Centered vertical hero stack (mathematically overlap-free across 16:9 & 20:9!)
+	_title_hero = VBoxContainer.new()
+	_title_hero.name = "HeroStack"
+	_title_hero.add_theme_constant_override("separation", 16)
+	title_panel.add_child(_title_hero)
+
+	# 1. Flame Emblem + Title + Subtitle
+	var brand_box := VBoxContainer.new()
+	brand_box.alignment = BoxContainer.ALIGNMENT_CENTER
+	brand_box.add_theme_constant_override("separation", 4)
+	_title_hero.add_child(brand_box)
+
+	var emblem_wrap := CenterContainer.new()
+	var emblem := UiTheme.FlameEmblem.new()
+	emblem.custom_minimum_size = Vector2(72, 72)
+	emblem_wrap.add_child(emblem)
+	brand_box.add_child(emblem_wrap)
+
+	var title_main := Label.new()
+	title_main.text = "烈焰突袭"
+	title_main.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	UiTheme.style_label(title_main, 54, UiTheme.ACCENT_BLAZE, true, true)
+	brand_box.add_child(title_main)
+
+	var title_en := Label.new()
+	title_en.text = "BLAZE RUSH  ·  全自动锁敌肉鸽动作"
+	title_en.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	UiTheme.style_label(title_en, 15, UiTheme.TEXT_SECONDARY, true)
+	brand_box.add_child(title_en)
+
+	# 2. Best Records 3-column glass card
+	var stat_card := Panel.new()
+	stat_card.custom_minimum_size = Vector2(0, 78)
+	stat_card.add_theme_stylebox_override("panel", UiTheme.make_glass_box(
+		UiTheme.BG_CARD, Color(1.0, 0.56, 0.24, 0.30), 16, 1, 8
+	))
+	_title_hero.add_child(stat_card)
+
+	var stat_row := HBoxContainer.new()
+	stat_row.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	stat_card.add_child(stat_row)
+	_title_stat_vals.clear()
+	var stat_titles := ["最高分", "最高波次", "最高连击"]
+	var stat_cols := [UiTheme.ACCENT_GOLD, UiTheme.ACCENT_CYAN, UiTheme.ACCENT_BLAZE]
+	for i in 3:
+		if i > 0:
+			var sep := ColorRect.new()
+			sep.custom_minimum_size = Vector2(1, 0)
+			sep.color = Color(1, 1, 1, 0.08)
+			stat_row.add_child(sep)
+		var cell := VBoxContainer.new()
+		cell.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		cell.alignment = BoxContainer.ALIGNMENT_CENTER
+		cell.add_theme_constant_override("separation", 2)
+		stat_row.add_child(cell)
+		var cap := Label.new()
+		cap.text = stat_titles[i]
+		cap.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		UiTheme.style_label(cap, 13, UiTheme.TEXT_MUTED, false)
+		cell.add_child(cap)
+		var val := Label.new()
+		val.text = "0"
+		val.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		UiTheme.style_label(val, 24, stat_cols[i], true)
+		cell.add_child(val)
+		_title_stat_vals.append(val)
+
+	# 3. Ship Hangar Section
+	var hangar_lbl := Label.new()
+	hangar_lbl.text = "选择出击战机"
+	hangar_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	UiTheme.style_label(hangar_lbl, 14, UiTheme.TEXT_MUTED, true)
+	_title_hero.add_child(hangar_lbl)
+
+	var ship_row := HBoxContainer.new()
+	ship_row.name = "ShipSelector"
+	ship_row.custom_minimum_size = Vector2(0, 148)
+	ship_row.add_theme_constant_override("separation", 12)
+	_title_hero.add_child(ship_row)
+
+	_ship_buttons.clear()
+	_ship_previews.clear()
+	for spec in ShipCatalog.SHIPS:
+		var sid := str(spec["id"])
+		var col: Color = spec["color"]
+		var card := Button.new()
+		card.name = "ShipBtn_" + sid
+		card.focus_mode = Control.FOCUS_NONE
+		card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		card.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		card.pressed.connect(_select_ship.bind(sid))
+		ship_row.add_child(card)
+		_ship_buttons.append(card)
+
+		var cm := MarginContainer.new()
+		cm.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		cm.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		cm.add_theme_constant_override("margin_left", 8)
+		cm.add_theme_constant_override("margin_right", 8)
+		cm.add_theme_constant_override("margin_top", 10)
+		cm.add_theme_constant_override("margin_bottom", 10)
+		card.add_child(cm)
+
+		var cv := VBoxContainer.new()
+		cv.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		cv.alignment = BoxContainer.ALIGNMENT_CENTER
+		cv.add_theme_constant_override("separation", 4)
+		cm.add_child(cv)
+
+		var pwrap := CenterContainer.new()
+		pwrap.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		var prev := UiTheme.ShipPreview.new()
+		prev.custom_minimum_size = Vector2(58, 58)
+		prev.setup(sid, col, false)
+		pwrap.add_child(prev)
+		cv.add_child(pwrap)
+		_ship_previews.append(prev)
+
+		var nm := Label.new()
+		nm.text = str(spec["name"])
+		nm.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		nm.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		UiTheme.style_label(nm, 18, UiTheme.TEXT_PRIMARY, true)
+		cv.add_child(nm)
+
+		var rl := Label.new()
+		rl.text = str(spec["role"])
+		rl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		rl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		UiTheme.style_label(rl, 13, col.lightened(0.15), true)
+		cv.add_child(rl)
+
+	_ship_trait_panel = Panel.new()
+	_ship_trait_panel.custom_minimum_size = Vector2(0, 42)
+	_ship_trait_panel.add_theme_stylebox_override("panel", UiTheme.make_glass_box(
+		Color(0.08, 0.08, 0.14, 0.85), Color(1, 1, 1, 0.12), 12, 1, 0
+	))
+	_title_hero.add_child(_ship_trait_panel)
+
+	_ship_trait_label = Label.new()
+	_ship_trait_label.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_ship_trait_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_ship_trait_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	UiTheme.style_label(_ship_trait_label, 15, UiTheme.TEXT_PRIMARY, true)
+	_ship_trait_panel.add_child(_ship_trait_label)
+
+	# 4. Primary Start CTA reparented into hero stack
+	btn_start.reparent(_title_hero, false)
+	btn_start.text = "开始突袭"
+	btn_start.custom_minimum_size = Vector2(0, 74)
+	btn_start.add_theme_font_size_override("font_size", 28)
+	UiTheme.style_primary_button(btn_start, UiTheme.ACCENT_BLAZE, 18)
+
+	# Clean bottom hint
+	var hint := title_panel.get_node_or_null("Hint") as Label
+	if hint:
+		hint.text = "左手滑动移动 · 自动锁敌开火 · 右下释放必杀\n桌面：WASD 移动 · K / Shift 必杀 · Esc 暂停"
+		UiTheme.style_label(hint, 14, UiTheme.TEXT_MUTED, false)
+
+
+func _build_upgrade_overlay() -> void:
+	_upgrade_panel = Control.new()
+	_upgrade_panel.name = "UpgradeOverlay"
+	_upgrade_panel.process_mode = Node.PROCESS_MODE_ALWAYS
+	_upgrade_panel.visible = false
+	_upgrade_panel.theme = UiTheme.make_theme()
+	_upgrade_panel.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	hud.add_child(_upgrade_panel)
+
+	var dim := ColorRect.new()
+	dim.color = Color(0.025, 0.02, 0.06, 0.88)
+	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_upgrade_panel.add_child(dim)
+
+	_upgrade_stack = VBoxContainer.new()
+	_upgrade_stack.add_theme_constant_override("separation", 14)
+	_upgrade_panel.add_child(_upgrade_stack)
+
+	_upgrade_eyebrow = Label.new()
+	_upgrade_eyebrow.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	UiTheme.style_label(_upgrade_eyebrow, 16, UiTheme.ACCENT_CYAN, true)
+	_upgrade_stack.add_child(_upgrade_eyebrow)
+
+	_upgrade_heading = Label.new()
+	_upgrade_heading.text = "选择一项强化"
+	_upgrade_heading.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	UiTheme.style_label(_upgrade_heading, 34, UiTheme.ACCENT_GOLD, true, true)
+	_upgrade_stack.add_child(_upgrade_heading)
+
+	_upgrade_cards_box = VBoxContainer.new()
+	_upgrade_cards_box.add_theme_constant_override("separation", 14)
+	_upgrade_stack.add_child(_upgrade_cards_box)
+
+	var reroll_wrap := CenterContainer.new()
+	_upgrade_reroll_btn = Button.new()
+	_upgrade_reroll_btn.name = "RerollBtn"
+	_upgrade_reroll_btn.custom_minimum_size = Vector2(240, 52)
+	_upgrade_reroll_btn.add_theme_font_size_override("font_size", 18)
+	_upgrade_reroll_btn.pressed.connect(_on_reroll_upgrades)
+	reroll_wrap.add_child(_upgrade_reroll_btn)
+	_upgrade_stack.add_child(reroll_wrap)
+
+	var build_card := Panel.new()
+	build_card.custom_minimum_size = Vector2(0, 62)
+	build_card.add_theme_stylebox_override("panel", UiTheme.make_glass_box(
+		Color(0.08, 0.075, 0.14, 0.88), Color(1, 1, 1, 0.10), 12, 1, 0
+	))
+	_upgrade_stack.add_child(build_card)
+
+	var bm := MarginContainer.new()
+	bm.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	bm.add_theme_constant_override("margin_left", 14)
+	bm.add_theme_constant_override("margin_right", 14)
+	bm.add_theme_constant_override("margin_top", 8)
+	bm.add_theme_constant_override("margin_bottom", 8)
+	build_card.add_child(bm)
+
+	_upgrade_build_label = Label.new()
+	_upgrade_build_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_upgrade_build_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_upgrade_build_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	UiTheme.style_label(_upgrade_build_label, 15, UiTheme.TEXT_SECONDARY, false)
+	bm.add_child(_upgrade_build_label)
+
+
+func _build_pause_ui() -> void:
+	var dim := pause_panel.get_node_or_null("Dim") as ColorRect
+	if dim:
+		dim.color = UiTheme.BG_DIM
+	var old_title := pause_panel.get_node_or_null("TitleLabel")
+	if old_title:
+		old_title.visible = false
+
+	_pause_card = Panel.new()
+	_pause_card.name = "PauseCard"
+	_pause_card.add_theme_stylebox_override("panel", UiTheme.make_glass_box(
+		UiTheme.BG_CARD, Color(1.0, 0.56, 0.24, 0.42), 22, 2, 18
+	))
+	pause_panel.add_child(_pause_card)
+
+	var pm := MarginContainer.new()
+	pm.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	pm.add_theme_constant_override("margin_left", 28)
+	pm.add_theme_constant_override("margin_right", 28)
+	pm.add_theme_constant_override("margin_top", 28)
+	pm.add_theme_constant_override("margin_bottom", 28)
+	_pause_card.add_child(pm)
+
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 16)
+	pm.add_child(col)
+
+	var heading := Label.new()
+	heading.text = "已暂停"
+	heading.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	UiTheme.style_label(heading, 34, UiTheme.TEXT_PRIMARY, true, true)
+	col.add_child(heading)
+
+	_pause_meta = Label.new()
+	_pause_meta.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	UiTheme.style_label(_pause_meta, 16, UiTheme.ACCENT_CYAN, true)
+	col.add_child(_pause_meta)
+
+	var toggle_wrap := CenterContainer.new()
+	_pause_toggles = _create_setting_row(toggle_wrap, Vector2.ZERO)
+	col.add_child(toggle_wrap)
+
+	var build_box := Panel.new()
+	build_box.custom_minimum_size = Vector2(0, 74)
+	build_box.add_theme_stylebox_override("panel", UiTheme.make_glass_box(
+		Color(0.06, 0.055, 0.11, 0.9), Color(1, 1, 1, 0.09), 12, 1, 0
+	))
+	col.add_child(build_box)
+
+	var bbm := MarginContainer.new()
+	bbm.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	bbm.add_theme_constant_override("margin_left", 14)
+	bbm.add_theme_constant_override("margin_right", 14)
+	bbm.add_theme_constant_override("margin_top", 8)
+	bbm.add_theme_constant_override("margin_bottom", 8)
+	build_box.add_child(bbm)
+
+	_pause_build_label = Label.new()
+	_pause_build_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_pause_build_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_pause_build_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	UiTheme.style_label(_pause_build_label, 15, UiTheme.TEXT_SECONDARY, false)
+	bbm.add_child(_pause_build_label)
+
+	btn_resume.reparent(col, false)
+	btn_resume.text = "继续战斗"
+	btn_resume.custom_minimum_size = Vector2(0, 62)
+	btn_resume.add_theme_font_size_override("font_size", 24)
+	UiTheme.style_primary_button(btn_resume, UiTheme.ACCENT_BLAZE, 16)
+
+	btn_quit.reparent(col, false)
+	btn_quit.text = "返回标题"
+	btn_quit.custom_minimum_size = Vector2(0, 54)
+	btn_quit.add_theme_font_size_override("font_size", 20)
+	UiTheme.style_secondary_button(btn_quit, UiTheme.BG_CARD_ALT, Color(0.62, 0.66, 0.85, 0.35), 14)
+
+
+func _build_gameover_ui() -> void:
+	var dim := over_panel.get_node_or_null("Dim") as ColorRect
+	if dim:
+		dim.color = Color(0.035, 0.015, 0.035, 0.86)
+	for n_name in ["TitleLabel", "ScoreText"]:
+		var n := over_panel.get_node_or_null(n_name)
+		if n:
+			n.visible = false
+
+	_over_card = Panel.new()
+	_over_card.name = "GameOverCard"
+	_over_card.add_theme_stylebox_override("panel", UiTheme.make_glass_box(
+		UiTheme.BG_CARD, Color(1.0, 0.32, 0.36, 0.55), 22, 2, 20
+	))
+	over_panel.add_child(_over_card)
+
+	var om := MarginContainer.new()
+	om.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	om.add_theme_constant_override("margin_left", 26)
+	om.add_theme_constant_override("margin_right", 26)
+	om.add_theme_constant_override("margin_top", 26)
+	om.add_theme_constant_override("margin_bottom", 26)
+	_over_card.add_child(om)
+
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 14)
+	om.add_child(col)
+
+	var badge_wrap := CenterContainer.new()
+	_over_badge_pill = Panel.new()
+	_over_badge_pill.custom_minimum_size = Vector2(220, 34)
+	_over_badge_pill.visible = false
+	_over_badge_pill.add_theme_stylebox_override("panel", UiTheme.make_glass_box(
+		Color(0.24, 0.17, 0.04, 0.95), UiTheme.ACCENT_GOLD, 14, 1, 0
+	))
+	_over_badge = Label.new()
+	_over_badge.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_over_badge.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_over_badge.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_over_badge.text = "★ 刷新个人纪录 ★"
+	UiTheme.style_label(_over_badge, 16, UiTheme.ACCENT_GOLD, true)
+	_over_badge_pill.add_child(_over_badge)
+	badge_wrap.add_child(_over_badge_pill)
+	col.add_child(badge_wrap)
+
+	var heading := Label.new()
+	heading.text = "行动终结"
+	heading.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	UiTheme.style_label(heading, 38, UiTheme.ACCENT_RED, true, true)
+	col.add_child(heading)
+
+	_over_ship_sub = Label.new()
+	_over_ship_sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	UiTheme.style_label(_over_ship_sub, 15, UiTheme.TEXT_SECONDARY, true)
+	col.add_child(_over_ship_sub)
+
+	# 2x2 Battle Report Stat Grid
+	var grid := GridContainer.new()
+	grid.columns = 2
+	grid.add_theme_constant_override("h_separation", 12)
+	grid.add_theme_constant_override("v_separation", 12)
+	col.add_child(grid)
+
+	_over_stat_vals.clear()
+	_over_stat_subs.clear()
+	var g_titles := ["本局得分", "到达波次", "击杀总数", "最高连击"]
+	var g_colors := [UiTheme.ACCENT_GOLD, UiTheme.ACCENT_CYAN, UiTheme.ACCENT_GREEN, UiTheme.ACCENT_BLAZE]
+	for i in 4:
+		var tile := Panel.new()
+		tile.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		tile.custom_minimum_size = Vector2(0, 88)
+		tile.add_theme_stylebox_override("panel", UiTheme.make_glass_box(
+			Color(0.065, 0.06, 0.12, 0.92), Color(1, 1, 1, 0.10), 14, 1, 0
+		))
+		grid.add_child(tile)
+
+		var tv := VBoxContainer.new()
+		tv.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		tv.alignment = BoxContainer.ALIGNMENT_CENTER
+		tv.add_theme_constant_override("separation", 2)
+		tile.add_child(tv)
+
+		var cap := Label.new()
+		cap.text = g_titles[i]
+		cap.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		UiTheme.style_label(cap, 13, UiTheme.TEXT_MUTED, false)
+		tv.add_child(cap)
+
+		var val := Label.new()
+		val.text = "0"
+		val.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		UiTheme.style_label(val, 26, g_colors[i], true)
+		tv.add_child(val)
+		_over_stat_vals.append(val)
+
+		var sub := Label.new()
+		sub.text = ""
+		sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		UiTheme.style_label(sub, 12, UiTheme.TEXT_SECONDARY, false)
+		tv.add_child(sub)
+		_over_stat_subs.append(sub)
+
+	var build_box := Panel.new()
+	build_box.custom_minimum_size = Vector2(0, 68)
+	build_box.add_theme_stylebox_override("panel", UiTheme.make_glass_box(
+		Color(0.06, 0.055, 0.11, 0.9), Color(1, 1, 1, 0.09), 12, 1, 0
+	))
+	col.add_child(build_box)
+
+	var obm := MarginContainer.new()
+	obm.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	obm.add_theme_constant_override("margin_left", 14)
+	obm.add_theme_constant_override("margin_right", 14)
+	obm.add_theme_constant_override("margin_top", 8)
+	obm.add_theme_constant_override("margin_bottom", 8)
+	build_box.add_child(obm)
+
+	_over_build_label = Label.new()
+	_over_build_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_over_build_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_over_build_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	UiTheme.style_label(_over_build_label, 14, UiTheme.TEXT_SECONDARY, false)
+	obm.add_child(_over_build_label)
+
+	btn_retry.reparent(col, false)
+	btn_retry.text = "再来一局"
+	btn_retry.custom_minimum_size = Vector2(0, 64)
+	btn_retry.add_theme_font_size_override("font_size", 24)
+	UiTheme.style_primary_button(btn_retry, UiTheme.ACCENT_BLAZE, 16)
+
+	_over_title_btn = Button.new()
+	_over_title_btn.text = "返回标题"
+	_over_title_btn.custom_minimum_size = Vector2(0, 54)
+	_over_title_btn.add_theme_font_size_override("font_size", 20)
+	UiTheme.style_secondary_button(_over_title_btn, UiTheme.BG_CARD_ALT, Color(0.62, 0.66, 0.85, 0.35), 14)
+	_over_title_btn.pressed.connect(_to_title)
+	col.add_child(_over_title_btn)
+
+	_refresh_ship_buttons()
+	_refresh_setting_buttons()
+
+
+# ---------------------------------------------------------------------------
+# Responsive Expand Layout (16:9, 20:9, tablets)
+# ---------------------------------------------------------------------------
 
 func _compute_safe_insets(vp: Vector2) -> void:
 	_safe_top = 0.0
@@ -162,12 +895,15 @@ func _layout_for_viewport() -> void:
 	if vp.x < 100.0 or vp.y < 100.0:
 		vp = Vector2(720, 1280)
 	_compute_safe_insets(vp)
+	var st := _safe_top
+	var cx := vp.x * 0.5
+	var cy := vp.y * 0.5
 
-	# Dynamic full-screen arena filling tall 20:9 phones seamlessly!
-	var arena_w := minf(vp.x - 44.0, 760.0)
+	# Full-screen arena filling tall 20:9 screens cleanly
+	var arena_w := minf(vp.x - 40.0, 760.0)
 	var left := (vp.x - arena_w) * 0.5
-	var top := _safe_top + 114.0
-	var bottom := maxf(top + 420.0, vp.y - PAD_HEIGHT - _safe_bottom - 14.0)
+	var top := st + 104.0
+	var bottom := maxf(top + 420.0, vp.y - PAD_HEIGHT - _safe_bottom - 10.0)
 	arena = Rect2(left, top, arena_w, bottom - top)
 
 	var pts := PackedVector2Array([
@@ -177,9 +913,9 @@ func _layout_for_viewport() -> void:
 		Vector2(arena.position.x, arena.end.y),
 	])
 	arena_poly.polygon = pts
-	arena_poly.color = Color(0.065, 0.06, 0.115, 1.0)
+	arena_poly.color = Color(0.055, 0.052, 0.102, 1.0)
 	arena_border.points = PackedVector2Array(pts + PackedVector2Array([pts[0]]))
-	arena_border.width = 3.5
+	arena_border.width = 3.0
 	arena_border.default_color = Color(1.0, 0.48, 0.2, 0.85)
 	_build_grid()
 	camera.position = vp * 0.5
@@ -196,133 +932,86 @@ func _layout_for_viewport() -> void:
 		if is_instance_valid(e):
 			e.arena_rect = arena
 
-	# VirtualPad sits above bottom gesture bar
+	# VirtualPad above bottom gesture bar
 	pad.offset_top = -(PAD_HEIGHT + _safe_bottom)
 	pad.offset_bottom = -_safe_bottom
 
-	# Reposition HUD across viewport width & top safe area
-	var st := _safe_top
-	hp_tag.position = Vector2(28, st + 6)
-	hp_bar.position = Vector2(24, st + 28)
-	score_label.position = Vector2(24, st + 58)
-	if _hp_text != null:
-		_hp_text.position = Vector2(228, st + 25)
+	# Top HUD bar
+	var hud_w := minf(vp.x - 28.0, 760.0)
+	_hud_bar.position = Vector2((vp.x - hud_w) * 0.5, st + 10.0)
+	_hud_bar.size = Vector2(hud_w, 82.0)
 
-	sp_tag.position = Vector2(vp.x - 216, st + 6)
-	special_bar.position = Vector2(vp.x - 220, st + 28)
-	wave_label.position = Vector2(vp.x - 240, st + 58)
-	wave_label.size = Vector2(216, 32)
-	btn_pause.position = Vector2(vp.x - 100, st + 94)
+	# Boss bar & floating pills cleanly stacked at top of arena
+	var boss_w := minf(arena_w - 24.0, 520.0)
+	_boss_box.position = Vector2(cx - boss_w * 0.5, top + 10.0)
+	_boss_box.size = Vector2(boss_w, 54.0)
 
-	combo_label.position = Vector2(vp.x * 0.5 - 120, st + 58)
-	combo_label.size = Vector2(240, 32)
-	if _combo_bar != null:
-		_combo_bar.position = Vector2(vp.x * 0.5 - 70, st + 90)
-	if _overdrive_pill != null:
-		_overdrive_pill.position = Vector2(vp.x * 0.5 - 120, top + 10)
-	if _boss_box != null:
-		var bw := minf(480.0, vp.x - 80.0)
-		_boss_box.position = Vector2((vp.x - bw) * 0.5, top + 10)
-		_boss_box.size = Vector2(bw, 48)
-		_boss_label.size = Vector2(bw - 24, 20)
-		_boss_bar.size = Vector2(bw - 28, 14)
+	_combo_pill.size = Vector2(210.0, 44.0)
+	_combo_pill.position = Vector2(cx - 105.0, top + 10.0)
 
-	# Center Title / Pause / GameOver / UpgradeOverlay cleanly on any aspect ratio
-	var cx := vp.x * 0.5
-	var cy := vp.y * 0.5
-	_layout_title(vp, cx, cy, st)
-	_layout_pause(vp, cx, cy)
-	_layout_gameover(vp, cx, cy)
-	_layout_upgrade_overlay(vp, cx, st)
+	_overdrive_pill.size = Vector2(216.0, 34.0)
+	_overdrive_pill.position = Vector2(cx - 108.0, top + 62.0)
 
+	# Ribbon banner centered over arena
+	_banner_ribbon.position = Vector2(left, arena.get_center().y - 36.0)
+	_banner_ribbon.size = Vector2(arena_w, 72.0)
 
-func _layout_title(vp: Vector2, cx: float, cy: float, st: float) -> void:
-	var t_lbl := title_panel.get_node_or_null("TitleLabel") as Control
-	var sub := title_panel.get_node_or_null("Sub") as Control
+	# Title top bar & hero stack
+	var bar_w := vp.x - 36.0
+	_title_top_bar.position = Vector2(18.0, st + 16.0)
+	_title_top_bar.size = Vector2(bar_w, 40.0)
+	_version_pill.position = Vector2(bar_w - 92.0, 2.0)
+	var ver_lbl := title_panel.get_node_or_null("VersionLabel") as Control
+	if ver_lbl != null:
+		ver_lbl.position = Vector2(18.0 + bar_w - 92.0, st + 18.0)
+		ver_lbl.size = Vector2(92.0, 36.0)
+
+	var hero_w := minf(vp.x - 44.0, 620.0)
+	var hero_h := 650.0
+	var hero_top := clampf((vp.y - _safe_bottom - 110.0 - (st + 68.0) - hero_h) * 0.5 + st + 68.0, st + 72.0, 260.0)
+	_title_hero.position = Vector2(cx - hero_w * 0.5, hero_top)
+	_title_hero.size = Vector2(hero_w, hero_h)
+
 	var hint := title_panel.get_node_or_null("Hint") as Control
-	var ver := title_panel.get_node_or_null("VersionLabel") as Control
-	var base_y := clampf(cy - 340.0, st + 115.0, 290.0)
-
-	if ver != null:
-		ver.offset_top = st + 22
-		ver.offset_bottom = st + 54
-	if not _title_toggles.is_empty():
-		var row := _title_toggles[0].get_parent() as Control
-		if row != null:
-			row.position = Vector2(20, st + 20)
-	if t_lbl != null:
-		t_lbl.position = Vector2(cx - 300, base_y)
-		t_lbl.size = Vector2(600, 96)
-	if sub != null:
-		sub.position = Vector2(cx - 300, base_y + 92)
-		sub.size = Vector2(600, 74)
-	title_best.position = Vector2(cx - 310, base_y + 178)
-	title_best.size = Vector2(620, 36)
-
-	if _ship_box != null:
-		var sw := minf(648.0, vp.x - 40.0)
-		_ship_box.position = Vector2(cx - sw * 0.5, base_y + 232)
-		_ship_box.size = Vector2(sw, 118)
-	if _ship_trait_label != null:
-		_ship_trait_label.position = Vector2(cx - 300, base_y + 360)
-		_ship_trait_label.size = Vector2(600, 32)
-
-	btn_start.position = Vector2(cx - 155, base_y + 412)
-	btn_start.size = Vector2(310, 82)
 	if hint != null:
-		hint.position = Vector2(cx - 300, vp.y - _safe_bottom - 132)
-		hint.size = Vector2(600, 96)
+		hint.position = Vector2(cx - hero_w * 0.5, vp.y - _safe_bottom - 102.0)
+		hint.size = Vector2(hero_w, 72.0)
+
+	# Upgrade overlay
+	var up_w := minf(vp.x - 44.0, 620.0)
+	_upgrade_stack.position = Vector2(cx - up_w * 0.5, st + 64.0)
+	_upgrade_stack.size = Vector2(up_w, vp.y - st - _safe_bottom - 90.0)
+
+	# Pause modal card
+	var pw := minf(vp.x - 56.0, 500.0)
+	var ph := 456.0
+	_pause_card.position = Vector2(cx - pw * 0.5, cy - ph * 0.5)
+	_pause_card.size = Vector2(pw, ph)
+
+	# GameOver report card
+	var ow := minf(vp.x - 48.0, 560.0)
+	var oh := 612.0
+	_over_card.position = Vector2(cx - ow * 0.5, cy - oh * 0.5)
+	_over_card.size = Vector2(ow, oh)
+
+	_reposition_hud_pills()
 
 
-func _layout_pause(_vp: Vector2, cx: float, cy: float) -> void:
-	var t_lbl := pause_panel.get_node_or_null("TitleLabel") as Control
-	if t_lbl != null:
-		t_lbl.position = Vector2(cx - 280, cy - 220)
-	btn_resume.position = Vector2(cx - 150, cy - 110)
-	btn_quit.position = Vector2(cx - 150, cy - 16)
-	if not _pause_toggles.is_empty():
-		var row := _pause_toggles[0].get_parent() as Control
-		if row != null:
-			row.position = Vector2(cx - 224, cy + 84)
-	if _pause_build_label != null:
-		_pause_build_label.position = Vector2(cx - 300, cy + 148)
-
-
-func _layout_gameover(_vp: Vector2, cx: float, cy: float) -> void:
-	var t_lbl := over_panel.get_node_or_null("TitleLabel") as Control
-	if _over_badge != null:
-		_over_badge.position = Vector2(cx - 280, cy - 300)
-	if t_lbl != null:
-		t_lbl.position = Vector2(cx - 280, cy - 252)
-	over_score.position = Vector2(cx - 300, cy - 162)
-	over_score.size = Vector2(600, 148)
-	btn_retry.position = Vector2(cx - 150, cy + 4)
-	if _over_title_btn != null:
-		_over_title_btn.position = Vector2(cx - 150, cy + 102)
-	if _over_build_label != null:
-		_over_build_label.position = Vector2(cx - 300, cy + 186)
-
-
-func _layout_upgrade_overlay(vp: Vector2, cx: float, st: float) -> void:
-	if _upgrade_panel == null:
+func _reposition_hud_pills() -> void:
+	if _combo_pill == null or _overdrive_pill == null:
 		return
-	var cw := minf(636.0, vp.x - 48.0)
-	var top_y := st + 86.0
-	if _upgrade_heading != null:
-		_upgrade_heading.position = Vector2(cx - cw * 0.5, top_y)
-		_upgrade_heading.size = Vector2(cw, 50)
-	if _upgrade_subtitle != null:
-		_upgrade_subtitle.position = Vector2(cx - cw * 0.5, top_y + 52)
-		_upgrade_subtitle.size = Vector2(cw, 32)
-	if _upgrade_cards_box != null:
-		_upgrade_cards_box.position = Vector2(cx - cw * 0.5, top_y + 104)
-		_upgrade_cards_box.size = Vector2(cw, 540)
-	if _upgrade_reroll_btn != null:
-		_upgrade_reroll_btn.position = Vector2(cx - 130, top_y + 662)
-		_upgrade_reroll_btn.size = Vector2(260, 56)
-	if _upgrade_build_label != null:
-		_upgrade_build_label.position = Vector2(cx - cw * 0.5, top_y + 734)
-		_upgrade_build_label.size = Vector2(cw, 110)
+	var vp := get_viewport_rect().size
+	if vp.x < 100.0:
+		vp = Vector2(720, 1280)
+	var cx := vp.x * 0.5
+	var next_y := arena.position.y + 10.0
+	if _boss_box.visible:
+		next_y += 62.0
+	if _combo_pill.visible:
+		_combo_pill.position = Vector2(cx - _combo_pill.size.x * 0.5, next_y)
+		next_y += 52.0
+	if _overdrive_pill.visible:
+		_overdrive_pill.position = Vector2(cx - _overdrive_pill.size.x * 0.5, next_y)
 
 
 func _build_grid() -> void:
@@ -333,7 +1022,7 @@ func _build_grid() -> void:
 	grid.name = "Grid"
 	world.add_child(grid)
 	world.move_child(grid, arena_poly.get_index() + 1)
-	var col := Color(1.0, 0.55, 0.28, 0.055)
+	var col := Color(1.0, 0.55, 0.28, 0.05)
 	var step := 54.0
 	var x := arena.position.x
 	while x <= arena.end.x + 0.5:
@@ -355,208 +1044,9 @@ func _build_grid() -> void:
 		y += step
 
 
-func _build_version_label() -> void:
-	var version := str(ProjectSettings.get_setting("application/config/version", "")).strip_edges()
-	if version.is_empty():
-		return
-	var lbl := Label.new()
-	lbl.name = "VersionLabel"
-	lbl.text = version if version.begins_with("v") or version.begins_with("V") else "v%s" % version
-	lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	lbl.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
-	lbl.offset_left = -160
-	lbl.offset_top = 22
-	lbl.offset_right = -20
-	lbl.offset_bottom = 54
-	lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	lbl.add_theme_font_size_override("font_size", 18)
-	lbl.add_theme_color_override("font_color", Color(0.68, 0.70, 0.82, 0.88))
-	title_panel.add_child(lbl)
-
-
-func _build_hud_extras() -> void:
-	var hud_root := $UI/HUD as Control
-	_hp_text = Label.new()
-	_hp_text.size = Vector2(150, 28)
-	_hp_text.add_theme_font_size_override("font_size", 18)
-	_hp_text.add_theme_color_override("font_color", Color(1.0, 0.88, 0.82))
-	hud_root.add_child(_hp_text)
-
-	_combo_bar = ProgressBar.new()
-	_combo_bar.size = Vector2(140, 6)
-	_combo_bar.max_value = 100.0
-	_combo_bar.value = 0.0
-	_combo_bar.show_percentage = false
-	_combo_bar.visible = false
-	var cbg := StyleBoxFlat.new()
-	cbg.bg_color = Color(0.15, 0.12, 0.2, 0.8)
-	cbg.set_corner_radius_all(3)
-	var cfill := StyleBoxFlat.new()
-	cfill.bg_color = Color(1.0, 0.8, 0.25, 0.95)
-	cfill.set_corner_radius_all(3)
-	_combo_bar.add_theme_stylebox_override("background", cbg)
-	_combo_bar.add_theme_stylebox_override("fill", cfill)
-	hud_root.add_child(_combo_bar)
-
-	_overdrive_pill = Label.new()
-	_overdrive_pill.size = Vector2(240, 30)
-	_overdrive_pill.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_overdrive_pill.add_theme_font_size_override("font_size", 18)
-	_overdrive_pill.add_theme_color_override("font_color", Color(1.0, 0.9, 0.32))
-	_overdrive_pill.visible = false
-	hud_root.add_child(_overdrive_pill)
-
-	_boss_box = Panel.new()
-	_boss_box.size = Vector2(480, 48)
-	_boss_box.visible = false
-	var bstyle := StyleBoxFlat.new()
-	bstyle.bg_color = Color(0.12, 0.05, 0.09, 0.90)
-	bstyle.set_corner_radius_all(10)
-	bstyle.set_border_width_all(1)
-	bstyle.border_color = Color(1.0, 0.35, 0.25, 0.72)
-	_boss_box.add_theme_stylebox_override("panel", bstyle)
-	hud_root.add_child(_boss_box)
-
-	_boss_label = Label.new()
-	_boss_label.position = Vector2(12, 3)
-	_boss_label.size = Vector2(456, 20)
-	_boss_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_boss_label.add_theme_font_size_override("font_size", 15)
-	_boss_label.add_theme_color_override("font_color", Color(1.0, 0.80, 0.45))
-	_boss_label.text = "烈焰领主"
-	_boss_box.add_child(_boss_label)
-
-	_boss_bar = ProgressBar.new()
-	_boss_bar.position = Vector2(14, 26)
-	_boss_bar.size = Vector2(452, 14)
-	_boss_bar.show_percentage = false
-	var bb_bg := StyleBoxFlat.new()
-	bb_bg.bg_color = Color(0.22, 0.08, 0.12, 0.9)
-	bb_bg.set_corner_radius_all(5)
-	var bb_fill := StyleBoxFlat.new()
-	bb_fill.bg_color = Color(1.0, 0.34, 0.2, 1.0)
-	bb_fill.set_corner_radius_all(5)
-	_boss_bar.add_theme_stylebox_override("background", bb_bg)
-	_boss_bar.add_theme_stylebox_override("fill", bb_fill)
-	_boss_box.add_child(_boss_bar)
-
-
-func _build_upgrade_overlay() -> void:
-	_upgrade_panel = Control.new()
-	_upgrade_panel.name = "UpgradeOverlay"
-	_upgrade_panel.process_mode = Node.PROCESS_MODE_ALWAYS
-	_upgrade_panel.visible = false
-	_upgrade_panel.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	hud.add_child(_upgrade_panel)
-
-	var dim := ColorRect.new()
-	dim.color = Color(0.03, 0.025, 0.065, 0.86)
-	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	_upgrade_panel.add_child(dim)
-
-	_upgrade_heading = Label.new()
-	_upgrade_heading.text = "波次净化 · 择一强化"
-	_upgrade_heading.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_upgrade_heading.add_theme_font_size_override("font_size", 34)
-	_upgrade_heading.add_theme_color_override("font_color", Color(1.0, 0.82, 0.38))
-	_upgrade_panel.add_child(_upgrade_heading)
-
-	_upgrade_subtitle = Label.new()
-	_upgrade_subtitle.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_upgrade_subtitle.add_theme_font_size_override("font_size", 18)
-	_upgrade_subtitle.add_theme_color_override("font_color", Color(0.76, 0.80, 0.92))
-	_upgrade_panel.add_child(_upgrade_subtitle)
-
-	_upgrade_cards_box = VBoxContainer.new()
-	_upgrade_cards_box.add_theme_constant_override("separation", 16)
-	_upgrade_panel.add_child(_upgrade_cards_box)
-
-	_upgrade_reroll_btn = Button.new()
-	_upgrade_reroll_btn.name = "RerollBtn"
-	_upgrade_reroll_btn.focus_mode = Control.FOCUS_NONE
-	_upgrade_reroll_btn.add_theme_font_size_override("font_size", 20)
-	_upgrade_reroll_btn.pressed.connect(_on_reroll_upgrades)
-	_upgrade_panel.add_child(_upgrade_reroll_btn)
-
-	_upgrade_build_label = Label.new()
-	_upgrade_build_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_upgrade_build_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_upgrade_build_label.add_theme_font_size_override("font_size", 16)
-	_upgrade_build_label.add_theme_color_override("font_color", Color(0.74, 0.80, 0.94))
-	_upgrade_panel.add_child(_upgrade_build_label)
-
-
-func _polish_title_and_menus() -> void:
-	var sub := title_panel.get_node_or_null("Sub") as Label
-	if sub:
-		sub.text = "极简三键 · 战机流派 · 领主激战\n清波叠连击，触发共鸣弹幕"
-
-	_title_toggles = _create_setting_row(title_panel, Vector2(20, 20))
-	_pause_toggles = _create_setting_row(pause_panel, Vector2(136, 740))
-
-	# 3-ship selector cards right on the Title screen
-	_ship_box = HBoxContainer.new()
-	_ship_box.name = "ShipSelector"
-	_ship_box.add_theme_constant_override("separation", 12)
-	title_panel.add_child(_ship_box)
-
-	_ship_buttons.clear()
-	for spec in ShipCatalog.SHIPS:
-		var sid := str(spec["id"])
-		var b := Button.new()
-		b.name = "ShipBtn_" + sid
-		b.focus_mode = Control.FOCUS_NONE
-		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		b.size_flags_vertical = Control.SIZE_EXPAND_FILL
-		b.text = "%s\n%s" % [str(spec["name"]), str(spec["role"])]
-		b.add_theme_font_size_override("font_size", 20)
-		b.pressed.connect(_select_ship.bind(sid))
-		_ship_box.add_child(b)
-		_ship_buttons.append(b)
-
-	_ship_trait_label = Label.new()
-	_ship_trait_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_ship_trait_label.add_theme_font_size_override("font_size", 17)
-	_ship_trait_label.add_theme_color_override("font_color", Color(0.86, 0.90, 0.98))
-	title_panel.add_child(_ship_trait_label)
-
-	_pause_build_label = Label.new()
-	_pause_build_label.size = Vector2(600, 140)
-	_pause_build_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_pause_build_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_pause_build_label.add_theme_font_size_override("font_size", 18)
-	_pause_build_label.add_theme_color_override("font_color", Color(0.75, 0.82, 0.95))
-	pause_panel.add_child(_pause_build_label)
-
-	_over_badge = Label.new()
-	_over_badge.size = Vector2(560, 42)
-	_over_badge.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_over_badge.add_theme_font_size_override("font_size", 24)
-	_over_badge.add_theme_color_override("font_color", Color(1.0, 0.86, 0.32))
-	_over_badge.visible = false
-	over_panel.add_child(_over_badge)
-
-	_over_build_label = Label.new()
-	_over_build_label.size = Vector2(600, 120)
-	_over_build_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_over_build_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_over_build_label.add_theme_font_size_override("font_size", 17)
-	_over_build_label.add_theme_color_override("font_color", Color(0.72, 0.78, 0.92))
-	over_panel.add_child(_over_build_label)
-
-	_over_title_btn = Button.new()
-	_over_title_btn.text = "回标题"
-	_over_title_btn.focus_mode = Control.FOCUS_NONE
-	_over_title_btn.size = Vector2(300, 64)
-	_over_title_btn.add_theme_font_size_override("font_size", 24)
-	_style_pill_button(_over_title_btn, Color(0.22, 0.20, 0.34, 0.95), Color(0.55, 0.58, 0.78, 0.45))
-	_over_title_btn.pressed.connect(_to_title)
-	over_panel.add_child(_over_title_btn)
-
-	_refresh_ship_buttons()
-	_refresh_setting_buttons()
-
+# ---------------------------------------------------------------------------
+# Settings & Ship Selector
+# ---------------------------------------------------------------------------
 
 func _select_ship(ship_id: String) -> void:
 	SaveData.set_selected_ship(ship_id)
@@ -571,19 +1061,35 @@ func _refresh_ship_buttons() -> void:
 	var cur := SaveData.selected_ship
 	var spec := ShipCatalog.get_ship(cur)
 	if _ship_trait_label != null:
-		_ship_trait_label.text = "%s：%s" % [str(spec["name"]), str(spec["trait"])]
-		_ship_trait_label.add_theme_color_override("font_color", (spec["color"] as Color).lightened(0.2))
+		_ship_trait_label.text = "%s  ·  %s" % [str(spec["name"]), str(spec["trait"])]
+		_ship_trait_label.add_theme_color_override("font_color", (spec["color"] as Color).lightened(0.22))
+	if _ship_trait_panel != null:
+		var sc: Color = spec["color"]
+		_ship_trait_panel.add_theme_stylebox_override("panel", UiTheme.make_glass_box(
+			Color(sc.r * 0.14, sc.g * 0.12, sc.b * 0.16, 0.88),
+			Color(sc.r, sc.g, sc.b, 0.45),
+			12, 1, 0
+		))
 	for i in mini(_ship_buttons.size(), ShipCatalog.SHIPS.size()):
 		var b: Button = _ship_buttons[i]
 		var s: Dictionary = ShipCatalog.SHIPS[i]
 		var selected := str(s["id"]) == cur
 		var col: Color = s["color"]
-		b.add_theme_color_override("font_color", col.lightened(0.25) if selected else Color(0.72, 0.74, 0.84))
-		_style_pill_button(
-			b,
-			Color(col.r * 0.22, col.g * 0.20, col.b * 0.24, 0.94) if selected else Color(0.11, 0.10, 0.17, 0.86),
-			col if selected else Color(0.38, 0.40, 0.52, 0.36)
-		)
+		if i < _ship_previews.size():
+			_ship_previews[i].setup(str(s["id"]), col, selected)
+		for st in ["normal", "hover", "pressed"]:
+			var bg := Color(col.r * 0.20, col.g * 0.18, col.b * 0.24, 0.96) if selected else Color(0.095, 0.088, 0.165, 0.90)
+			if st == "hover":
+				bg = bg.lightened(0.07)
+			var box := UiTheme.make_glass_box(
+				bg,
+				col if selected else Color(0.42, 0.44, 0.58, 0.28),
+				16,
+				2 if selected else 1,
+				12 if selected else 4
+			)
+			b.add_theme_stylebox_override(st, box)
+		b.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
 
 
 func _create_setting_row(parent: Control, pos: Vector2) -> Array[Button]:
@@ -592,12 +1098,12 @@ func _create_setting_row(parent: Control, pos: Vector2) -> Array[Button]:
 	row.add_theme_constant_override("separation", 8)
 	parent.add_child(row)
 	var btns: Array[Button] = []
-	var cbs := [_toggle_bgm, _toggle_sfx, _toggle_haptics, _toggle_auto_fire]
-	for cb in cbs:
+	for cb in [_toggle_bgm, _toggle_sfx, _toggle_haptics]:
 		var b := Button.new()
-		b.custom_minimum_size = Vector2(106, 38)
+		b.custom_minimum_size = Vector2(96, 36)
 		b.focus_mode = Control.FOCUS_NONE
-		b.add_theme_font_size_override("font_size", 15)
+		b.add_theme_font_override("font", UiTheme.font_bold())
+		b.add_theme_font_size_override("font_size", 14)
 		b.pressed.connect(cb)
 		row.add_child(b)
 		btns.append(b)
@@ -626,51 +1132,30 @@ func _toggle_haptics() -> void:
 	_refresh_setting_buttons()
 
 
-func _toggle_auto_fire() -> void:
-	_on_auto_fire_toggled(not SaveData.auto_fire)
-
-
-func _on_auto_fire_toggled(enabled: bool) -> void:
-	SaveData.set_auto_fire(enabled)
-	if player != null:
-		player.auto_fire_enabled = enabled
-	if pad != null:
-		pad.set_auto_fire(enabled)
-	Sfx.play("click", 1.15 if enabled else 0.92)
-	_refresh_setting_buttons()
-
-
 func _refresh_setting_buttons() -> void:
 	var labels := [
-		"音乐:关" if SaveData.bgm_muted else "音乐:开",
-		"音效:关" if SaveData.sfx_muted else "音效:开",
-		"震动:开" if SaveData.haptics_enabled else "震动:关",
-		"自射:开" if SaveData.auto_fire else "自射:关",
+		"音乐 关" if SaveData.bgm_muted else "音乐 开",
+		"音效 关" if SaveData.sfx_muted else "音效 开",
+		"震动 开" if SaveData.haptics_enabled else "震动 关",
 	]
-	var active := [not SaveData.bgm_muted, not SaveData.sfx_muted, SaveData.haptics_enabled, SaveData.auto_fire]
+	var active := [not SaveData.bgm_muted, not SaveData.sfx_muted, SaveData.haptics_enabled]
 	for group in [_title_toggles, _pause_toggles]:
 		for i in mini(group.size(), labels.size()):
 			var b: Button = group[i]
 			b.text = labels[i]
 			var on: bool = active[i]
-			b.add_theme_color_override("font_color", Color(1.0, 0.94, 0.85) if on else Color(0.55, 0.56, 0.65))
-			_style_pill_button(
+			b.add_theme_color_override("font_color", UiTheme.TEXT_PRIMARY if on else UiTheme.TEXT_MUTED)
+			UiTheme.style_secondary_button(
 				b,
-				Color(0.20, 0.16, 0.28, 0.92) if on else Color(0.11, 0.10, 0.16, 0.85),
-				Color(1.0, 0.52, 0.22, 0.55) if on else Color(0.35, 0.35, 0.45, 0.35)
+				Color(0.18, 0.14, 0.26, 0.92) if on else Color(0.09, 0.085, 0.14, 0.85),
+				Color(1.0, 0.52, 0.22, 0.55) if on else Color(0.35, 0.36, 0.48, 0.28),
+				12
 			)
 
 
-func _style_pill_button(btn: Button, bg: Color, border: Color) -> void:
-	for st in ["normal", "hover", "pressed"]:
-		var box := StyleBoxFlat.new()
-		box.bg_color = bg.lightened(0.08) if st == "hover" else (bg.darkened(0.12) if st == "pressed" else bg)
-		box.set_corner_radius_all(12)
-		box.set_border_width_all(1)
-		box.border_color = border
-		btn.add_theme_stylebox_override(st, box)
-	btn.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
-
+# ---------------------------------------------------------------------------
+# Game Lifecycle
+# ---------------------------------------------------------------------------
 
 func _show_title() -> void:
 	state = State.TITLE
@@ -684,13 +1169,22 @@ func _show_title() -> void:
 	pause_panel.visible = false
 	_upgrade_panel.visible = false
 	_boss_box.visible = false
+	_combo_pill.visible = false
 	_overdrive_pill.visible = false
+	_banner_ribbon.visible = false
 	btn_pause.visible = false
 	pad.visible = false
-	$UI/HUD.visible = false
-	title_best.text = "最高分 %d  ·  最高波次 %d  ·  最高连击 x%d" % [SaveData.best_score, SaveData.best_wave, SaveData.best_combo]
+	hud_root.visible = false
+
+	if _title_stat_vals.size() >= 3:
+		_title_stat_vals[0].text = str(SaveData.best_score)
+		_title_stat_vals[1].text = "%d 波" % SaveData.best_wave
+		_title_stat_vals[2].text = "x%d" % SaveData.best_combo
+	title_best.text = "最高分 %d · 最高波次 %d · 最高连击 x%d" % [SaveData.best_score, SaveData.best_wave, SaveData.best_combo]
+
 	_clear_world_entities()
 	upgrades.reset(SaveData.selected_ship)
+	player.auto_fire_enabled = true
 	player.reset_state(arena.get_center(), upgrades)
 	player.visible = true
 	_refresh_ship_buttons()
@@ -711,10 +1205,11 @@ func _start_game() -> void:
 	pause_panel.visible = false
 	_upgrade_panel.visible = false
 	_boss_box.visible = false
+	_combo_pill.visible = false
 	_overdrive_pill.visible = false
 	btn_pause.visible = true
 	pad.visible = true
-	$UI/HUD.visible = true
+	hud_root.visible = true
 
 	upgrades.reset(SaveData.selected_ship)
 	score = 0
@@ -728,8 +1223,7 @@ func _start_game() -> void:
 	_border_pulse = 0.0
 	_clear_hitstop()
 	_clear_world_entities()
-	player.auto_fire_enabled = SaveData.auto_fire
-	pad.set_auto_fire(SaveData.auto_fire)
+	player.auto_fire_enabled = true
 	player.reset_state(arena.get_center(), upgrades)
 	_update_hud()
 	state = State.PLAYING
@@ -768,9 +1262,14 @@ func _begin_wave() -> void:
 	_spawn_cd = 0.15
 	_boss_hp_map.clear()
 	_boss_box.visible = false
+	_reposition_hud_pills()
 	state = State.PLAYING
 	_update_hud()
 
+
+# ---------------------------------------------------------------------------
+# Roguelite Upgrade Draft UI
+# ---------------------------------------------------------------------------
 
 func _open_upgrade_choice() -> void:
 	state = State.UPGRADE_CHOICE
@@ -778,7 +1277,7 @@ func _open_upgrade_choice() -> void:
 	get_tree().paused = true
 	_rerolls_left = 1
 	var boss_cleared := WaveDirector.is_boss_wave(wave)
-	_upgrade_subtitle.text = "领主击败奖励 · 保底史诗强化！" if boss_cleared else "已完成第 %d 波 · 为下一波武装火力" % wave
+	_upgrade_eyebrow.text = "领主击败奖励 · 保底史诗强化" if boss_cleared else "第 %d 波净化完成" % wave
 	_populate_upgrade_cards(upgrades.roll_choices(3, boss_cleared))
 	_upgrade_panel.visible = true
 	Sfx.play("ready", 1.05, -3.0)
@@ -809,20 +1308,21 @@ func _on_reroll_upgrades() -> void:
 func _refresh_reroll_and_build() -> void:
 	if _upgrade_reroll_btn != null:
 		_upgrade_reroll_btn.disabled = _rerolls_left <= 0
-		_upgrade_reroll_btn.text = "刷新强化 (%d/1)" % _rerolls_left
+		_upgrade_reroll_btn.text = "刷新强化  (%d/1)" % _rerolls_left
+		UiTheme.style_secondary_button(
+			_upgrade_reroll_btn,
+			Color(0.18, 0.14, 0.28, 0.94) if _rerolls_left > 0 else Color(0.09, 0.09, 0.14, 0.72),
+			Color(1.0, 0.76, 0.28, 0.70) if _rerolls_left > 0 else Color(0.32, 0.34, 0.42, 0.25),
+			14
+		)
 		_upgrade_reroll_btn.add_theme_color_override(
 			"font_color",
-			Color(1.0, 0.90, 0.55) if _rerolls_left > 0 else Color(0.5, 0.52, 0.60)
-		)
-		_style_pill_button(
-			_upgrade_reroll_btn,
-			Color(0.20, 0.16, 0.30, 0.94) if _rerolls_left > 0 else Color(0.10, 0.10, 0.15, 0.7),
-			Color(1.0, 0.74, 0.28, 0.65) if _rerolls_left > 0 else Color(0.3, 0.32, 0.4, 0.3)
+			UiTheme.ACCENT_GOLD if _rerolls_left > 0 else UiTheme.TEXT_MUTED
 		)
 	if _upgrade_build_label != null:
 		var tags := upgrades.summary_tags()
 		var ship_name := str(upgrades.ship.get("name", "烈焰先锋"))
-		_upgrade_build_label.text = ("战机：%s  |  已选：%s" % [ship_name, " · ".join(tags)]) if not tags.is_empty() else ("战机：%s  |  尚无强化" % ship_name)
+		_upgrade_build_label.text = ("战机：%s   |   已选：%s" % [ship_name, " · ".join(tags)]) if not tags.is_empty() else ("战机：%s   |   尚无强化" % ship_name)
 
 
 func _make_upgrade_card(item: Dictionary) -> Button:
@@ -831,82 +1331,112 @@ func _make_upgrade_card(item: Dictionary) -> Button:
 	btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	var id := str(item["id"])
 	var syns := upgrades.would_activate_synergies(id)
-	btn.custom_minimum_size = Vector2(0, 166 if not syns.is_empty() else 148)
+	var has_syn := not syns.is_empty()
+	btn.custom_minimum_size = Vector2(0, 152 if has_syn else 130)
 	var accent: Color = item["color"]
 	var rarity := int(item["rarity"])
-	var r_col := Color(1.0, 0.85, 0.28) if not syns.is_empty() else UpgradeSystem.rarity_color(rarity)
+	var border_col := UiTheme.ACCENT_GOLD if has_syn else UpgradeSystem.rarity_color(rarity)
 
 	for st in ["normal", "hover", "pressed"]:
-		var box := StyleBoxFlat.new()
-		var base_bg := Color(0.14, 0.11, 0.20, 0.97) if not syns.is_empty() else Color(0.11, 0.095, 0.18, 0.96)
-		box.bg_color = base_bg.lightened(0.08) if st == "hover" else (base_bg.darkened(0.08) if st == "pressed" else base_bg)
-		box.set_corner_radius_all(18)
-		box.set_border_width_all(2)
-		box.border_color = r_col if st != "hover" else r_col.lightened(0.2)
-		btn.add_theme_stylebox_override(st, box)
+		var base_bg := Color(0.13, 0.11, 0.21, 0.97) if has_syn else UiTheme.BG_CARD
+		var bg := base_bg.lightened(0.08) if st == "hover" else (base_bg.darkened(0.08) if st == "pressed" else base_bg)
+		btn.add_theme_stylebox_override(st, UiTheme.make_glass_box(
+			bg, border_col if st != "hover" else border_col.lightened(0.2), 18, 2, 10
+		))
 	btn.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
 
 	var pad_box := MarginContainer.new()
 	pad_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	pad_box.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	pad_box.add_theme_constant_override("margin_left", 22)
-	pad_box.add_theme_constant_override("margin_right", 22)
-	pad_box.add_theme_constant_override("margin_top", 16)
-	pad_box.add_theme_constant_override("margin_bottom", 16)
+	pad_box.add_theme_constant_override("margin_left", 18)
+	pad_box.add_theme_constant_override("margin_right", 20)
+	pad_box.add_theme_constant_override("margin_top", 14)
+	pad_box.add_theme_constant_override("margin_bottom", 14)
 	btn.add_child(pad_box)
 
+	var hrow := HBoxContainer.new()
+	hrow.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hrow.add_theme_constant_override("separation", 16)
+	pad_box.add_child(hrow)
+
+	# Left neon icon badge
+	var icon_wrap := CenterContainer.new()
+	icon_wrap.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var icon_tile := Panel.new()
+	icon_tile.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	icon_tile.custom_minimum_size = Vector2(58, 58)
+	icon_tile.add_theme_stylebox_override("panel", UiTheme.make_glass_box(
+		Color(accent.r * 0.22, accent.g * 0.20, accent.b * 0.24, 0.95),
+		Color(accent.r, accent.g, accent.b, 0.75),
+		14, 2, 0
+	))
+	var glyph := Label.new()
+	glyph.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	glyph.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	glyph.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	glyph.text = UiTheme.upgrade_glyph(id)
+	glyph.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	UiTheme.style_label(glyph, 28, accent.lightened(0.25), true)
+	icon_tile.add_child(glyph)
+	icon_wrap.add_child(icon_tile)
+	hrow.add_child(icon_wrap)
+
+	# Right details column
 	var col := VBoxContainer.new()
 	col.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	col.add_theme_constant_override("separation", 6)
-	pad_box.add_child(col)
+	col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	col.alignment = BoxContainer.ALIGNMENT_CENTER
+	col.add_theme_constant_override("separation", 5)
+	hrow.add_child(col)
 
 	var top_row := HBoxContainer.new()
 	top_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	top_row.add_theme_constant_override("separation", 10)
+	top_row.add_theme_constant_override("separation", 8)
 	col.add_child(top_row)
 
 	var rarity_lbl := Label.new()
-	rarity_lbl.text = "[%s]" % UpgradeSystem.rarity_label(rarity)
-	rarity_lbl.add_theme_font_size_override("font_size", 18)
-	rarity_lbl.add_theme_color_override("font_color", UpgradeSystem.rarity_color(rarity))
+	rarity_lbl.text = UpgradeSystem.rarity_label(rarity)
 	rarity_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	UiTheme.style_label(rarity_lbl, 14, UpgradeSystem.rarity_color(rarity), true)
 	top_row.add_child(rarity_lbl)
 
 	var title_lbl := Label.new()
 	title_lbl.text = str(item["name"])
 	title_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	title_lbl.add_theme_font_size_override("font_size", 25)
-	title_lbl.add_theme_color_override("font_color", accent.lightened(0.15))
 	title_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	UiTheme.style_label(title_lbl, 22, accent.lightened(0.18), true)
 	top_row.add_child(title_lbl)
 
 	var next_lv := int(item.get("next_level", 1))
 	var max_lv := int(item.get("max_level", 1))
 	var lv_lbl := Label.new()
-	lv_lbl.text = "Lv.%d/%d" % [next_lv, max_lv] if max_lv < 50 else "补给"
-	lv_lbl.add_theme_font_size_override("font_size", 17)
-	lv_lbl.add_theme_color_override("font_color", Color(0.76, 0.80, 0.90))
 	lv_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	if max_lv < 10:
+		var dots := ""
+		for d in max_lv:
+			dots += "●" if d < next_lv else "○"
+		lv_lbl.text = dots
+	else:
+		lv_lbl.text = "补给"
+	UiTheme.style_label(lv_lbl, 15, UiTheme.ACCENT_GOLD if has_syn else UiTheme.TEXT_SECONDARY, true)
 	top_row.add_child(lv_lbl)
 
 	var desc_lbl := Label.new()
 	desc_lbl.text = str(item["desc"])
 	desc_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	desc_lbl.add_theme_font_size_override("font_size", 18)
-	desc_lbl.add_theme_color_override("font_color", Color(0.90, 0.92, 0.98))
 	desc_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	UiTheme.style_label(desc_lbl, 16, UiTheme.TEXT_PRIMARY, false)
 	col.add_child(desc_lbl)
 
-	if not syns.is_empty():
+	if has_syn:
 		var syn_names: Array[String] = []
 		for s in syns:
 			syn_names.append("%s（%s）" % [str(s["name"]), str(s["desc"])])
 		var syn_lbl := Label.new()
-		syn_lbl.text = "⚡ 可激活共鸣：" + " / ".join(syn_names)
+		syn_lbl.text = "⚡ 激活共鸣：" + " / ".join(syn_names)
 		syn_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		syn_lbl.add_theme_font_size_override("font_size", 15)
-		syn_lbl.add_theme_color_override("font_color", Color(1.0, 0.88, 0.35))
 		syn_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		UiTheme.style_label(syn_lbl, 14, UiTheme.ACCENT_GOLD, true)
 		col.add_child(syn_lbl)
 
 	btn.pressed.connect(_select_upgrade.bind(id))
@@ -937,12 +1467,16 @@ func _select_upgrade(id: String) -> void:
 	_begin_wave()
 	if not new_syns.is_empty():
 		var s: Dictionary = new_syns[0]
-		_show_banner("⚡ 共鸣激活 · %s！" % str(s["name"]))
+		_show_banner("⚡ 共鸣激活 · %s" % str(s["name"]))
 		Sfx.play("ready", 1.25, -1.0)
 		if vfx != null:
 			vfx.spawn_ring(player.global_position, s["color"], 18.0, 120.0, 0.45, 5.0)
 			vfx.spawn_text(player.global_position, "⚡ " + str(s["name"]), s["color"], 24)
 
+
+# ---------------------------------------------------------------------------
+# Combat Loop & Mechanics
+# ---------------------------------------------------------------------------
 
 func add_trauma(amount: float) -> void:
 	_trauma = clampf(_trauma + amount, 0.0, 1.0)
@@ -1013,8 +1547,8 @@ func _process(delta: float) -> void:
 		_combo_bar.value = (combo_timer / 2.6) * 100.0
 		if combo_timer <= 0.0:
 			combo = 0
-			combo_label.visible = false
-			_combo_bar.visible = false
+			_combo_pill.visible = false
+			_reposition_hud_pills()
 
 	if state == State.WAVE_CLEAR:
 		_wave_timer -= delta
@@ -1046,6 +1580,7 @@ func _process(delta: float) -> void:
 		_wave_timer = WAVE_BREAK
 		_boss_box.visible = false
 		_boss_hp_map.clear()
+		_reposition_hud_pills()
 		_show_banner("领主击败！" if WaveDirector.is_boss_wave(wave) else "清场！")
 		player.add_charge(0.18)
 		_border_pulse = 1.0
@@ -1149,11 +1684,14 @@ func _refresh_boss_bar() -> void:
 		sum_max += int(entry["max"])
 	if sum_hp <= 0 or sum_max <= 0:
 		_boss_box.visible = false
+		_reposition_hud_pills()
 		return
 	_boss_box.visible = true
 	_boss_bar.max_value = sum_max
 	_boss_bar.value = sum_hp
 	_boss_label.text = WaveDirector.boss_title(wave)
+	_boss_hp_label.text = "%d / %d" % [sum_hp, sum_max]
+	_reposition_hud_pills()
 
 
 func _on_controls(move: Vector2, fire: bool, special: bool) -> void:
@@ -1176,7 +1714,6 @@ func _on_enemy_killed(enemy: Enemy, points: int) -> void:
 	if is_boss:
 		_boss_hp_map.erase(enemy.get_instance_id())
 		_refresh_boss_bar()
-		# If one Rift Twin dies, enrage the surviving twin!
 		if enemy.kind == Enemy.Kind.BOSS_TWIN:
 			for other in get_tree().get_nodes_in_group("enemies"):
 				if other != enemy and is_instance_valid(other) and other.get("alive") != false and other.get("kind") == Enemy.Kind.BOSS_TWIN:
@@ -1197,7 +1734,6 @@ func _on_enemy_killed(enemy: Enemy, points: int) -> void:
 			if player.heal(1) and vfx:
 				vfx.spawn_text(player.global_position, "+1 虹吸", Color(0.95, 0.42, 0.72), 20)
 
-	# Synergy: Thunder Blaze triggers chain lightning on kill!
 	if upgrades.has_synergy("thunder_blaze"):
 		_trigger_chain_lightning(enemy.global_position, enemy)
 
@@ -1217,9 +1753,13 @@ func _on_enemy_killed(enemy: Enemy, points: int) -> void:
 	Haptics.kill(heavy)
 	Sfx.play("combo", 1.0 + mini(combo, 12) * 0.03, -8.0)
 
-	combo_label.visible = combo >= 2
-	_combo_bar.visible = combo >= 2
-	combo_label.text = "连击 x%d (×%d)" % [combo, mult] if mult > 1 else "连击 x%d" % combo
+	var show_combo := combo >= 2
+	var was_visible := _combo_pill.visible
+	_combo_pill.visible = show_combo
+	if show_combo:
+		_combo_text.text = "连击 x%d  ·  ×%d" % [combo, mult] if mult > 1 else "连击 x%d" % combo
+	if was_visible != show_combo:
+		_reposition_hud_pills()
 	_update_hud()
 
 
@@ -1362,7 +1902,6 @@ func player_special_nova(center: Vector2) -> void:
 		if c is Bullet and not c.from_player:
 			c.queue_free()
 
-	# Synergy: Aftershock Nova leaves a 3.5s molten burn field!
 	if upgrades.has_synergy("aftershock_nova"):
 		var burn_r := 155.0 * r_mult
 		_burn_zones.append({"pos": center, "r": burn_r, "life": 3.5, "tick": 0.25})
@@ -1389,15 +1928,14 @@ func _on_player_shield_blocked(_shield_left: int, pos: Vector2) -> void:
 	_update_hud()
 
 
-func _on_player_hurt(hp_left: int, _max_hp: int) -> void:
+func _on_player_hurt(_hp_left: int, _max_hp: int) -> void:
 	add_trauma(0.55)
 	flash.color = Color(1.0, 0.15, 0.2, 1.0)
 	flash.modulate.a = 0.42
 	combo = 0
 	combo_timer = 0.0
-	combo_label.visible = false
-	_combo_bar.visible = false
-	hp_bar.value = hp_left
+	_combo_pill.visible = false
+	_reposition_hud_pills()
 	_update_hud()
 
 
@@ -1410,16 +1948,25 @@ func _on_player_died() -> void:
 	pad.visible = false
 	btn_pause.visible = false
 	_boss_box.visible = false
+	_combo_pill.visible = false
 	_overdrive_pill.visible = false
 	over_panel.visible = true
 
 	var new_rec := bool(rec["new_best_score"]) or bool(rec["new_best_wave"])
-	_over_badge.visible = new_rec
-	_over_badge.text = "★ 刷新个人纪录 ★" if new_rec else ""
+	_over_badge_pill.visible = new_rec
 	var ship_name := str(upgrades.ship.get("name", "烈焰先锋"))
-	over_score.text = "战机 %s   ·   本局得分 %d（最高 %d）\n到达波次 %d   ·   击杀 %d   ·   最高连击 x%d" % [
-		ship_name, score, SaveData.best_score, wave, kills, max_combo
-	]
+	_over_ship_sub.text = "出击战机：%s" % ship_name
+
+	if _over_stat_vals.size() >= 4:
+		_over_stat_vals[0].text = str(score)
+		_over_stat_subs[0].text = "历史最高 %d" % SaveData.best_score
+		_over_stat_vals[1].text = "第 %d 波" % wave
+		_over_stat_subs[1].text = "历史最高 %d 波" % SaveData.best_wave
+		_over_stat_vals[2].text = str(kills)
+		_over_stat_subs[2].text = "累计 %d 杀" % SaveData.total_kills
+		_over_stat_vals[3].text = "x%d" % max_combo
+		_over_stat_subs[3].text = "历史 x%d" % SaveData.best_combo
+
 	var tags := upgrades.summary_tags()
 	_over_build_label.text = ("本局流派：" + "  ·  ".join(tags)) if not tags.is_empty() else "本局流派：初始火力"
 	add_trauma(0.75)
@@ -1428,43 +1975,39 @@ func _on_player_died() -> void:
 func _on_special_changed(charge: float, ready: bool) -> void:
 	special_bar.value = charge * 100.0
 	pad.set_special_charge(charge, ready)
-	if ready:
-		special_bar.modulate = Color(1.35, 1.12, 0.58)
-	else:
-		special_bar.modulate = Color(1, 1, 1)
 
 
 func _on_overdrive_changed(time_left: float) -> void:
-	if time_left > 0.05:
-		_overdrive_pill.visible = true
-		_overdrive_pill.text = "⚡ 烈焰过载  %.1fs" % time_left
-	else:
-		_overdrive_pill.visible = false
+	var show := time_left > 0.05
+	var was := _overdrive_pill.visible
+	_overdrive_pill.visible = show
+	if show:
+		_overdrive_text.text = "⚡ 烈焰过载  %.1fs" % time_left
+	if was != show:
+		_reposition_hud_pills()
 
 
 func _update_hud() -> void:
-	score_label.text = "分数 %d" % score
+	_hud_score.text = str(score)
 	var remain := _spawn_queue.size() + _pending_portals.size() + get_tree().get_nodes_in_group("enemies").size()
-	wave_label.text = "第 %d 波 · 剩 %d" % [wave, remain] if remain > 0 else "第 %d 波" % wave
-	hp_bar.max_value = player.max_hp
-	hp_bar.value = player.hp
-	if _hp_text != null:
-		var sh := (" +%d盾" % player.shield) if player.shield > 0 else ""
-		_hp_text.text = "%d/%d%s" % [player.hp, player.max_hp, sh]
-	special_bar.max_value = 100
-	special_bar.value = player.special_charge * 100.0
+	_hud_wave.text = "第 %d 波 · 剩 %d" % [wave, remain] if remain > 0 else "第 %d 波" % wave
+	var sh := (" +%d盾" % player.shield) if player.shield > 0 else ""
+	_hp_text.text = "生命 %d/%d%s" % [player.hp, player.max_hp, sh]
+	if _hp_meter != null:
+		_hp_meter.set_values(player.hp, player.max_hp, player.shield)
 
 
 func _show_banner(text: String) -> void:
-	banner.text = text
-	banner.visible = true
-	banner.modulate.a = 1.0
+	_banner_text.text = text
+	_banner_ribbon.visible = true
+	_banner_ribbon.modulate.a = 0.0
 	if _banner_tween != null:
 		_banner_tween.kill()
 	_banner_tween = create_tween()
-	_banner_tween.tween_interval(0.75)
-	_banner_tween.tween_property(banner, "modulate:a", 0.0, 0.35)
-	_banner_tween.tween_callback(func(): banner.visible = false)
+	_banner_tween.tween_property(_banner_ribbon, "modulate:a", 1.0, 0.14)
+	_banner_tween.tween_interval(0.80)
+	_banner_tween.tween_property(_banner_ribbon, "modulate:a", 0.0, 0.32)
+	_banner_tween.tween_callback(func(): _banner_ribbon.visible = false)
 
 
 func _toggle_pause() -> void:
@@ -1472,9 +2015,10 @@ func _toggle_pause() -> void:
 		_state_before_pause = state
 		state = State.PAUSED
 		_clear_hitstop()
-		var tags := upgrades.summary_tags()
 		var ship_name := str(upgrades.ship.get("name", "烈焰先锋"))
-		_pause_build_label.text = ("战机：%s\n当前强化：%s" % [ship_name, " · ".join(tags)]) if not tags.is_empty() else ("战机：%s\n当前强化：尚未选择强化" % ship_name)
+		_pause_meta.text = "第 %d 波   ·   分数 %d   ·   %s" % [wave, score, ship_name]
+		var tags := upgrades.summary_tags()
+		_pause_build_label.text = ("当前强化：" + " · ".join(tags)) if not tags.is_empty() else "当前强化：尚未选择强化"
 		_refresh_setting_buttons()
 		pause_panel.visible = true
 		get_tree().paused = true

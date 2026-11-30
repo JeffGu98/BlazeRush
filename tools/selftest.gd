@@ -34,21 +34,37 @@ func _run() -> void:
 	_test_multitouch(main)
 	_test_version_label(main)
 
-	# Test ship selection & auto-fire sync
+	# Verify always-on auto-fire & manual fire button removed
+	if not main.player.auto_fire_enabled:
+		_fail_msg("auto_fire_enabled must default to true")
+	if main.pad.btn_fire.visible:
+		_fail_msg("manual BtnFire should be hidden")
+	print("[selftest] always-on auto-fire & clean deck ok")
+
+	# Test ship selection sync
 	var save_data := root.get_node_or_null("SaveData")
 	main._select_ship("storm")
-	main._on_auto_fire_toggled(true)
-	if save_data == null or save_data.selected_ship != "storm" or not main.player.auto_fire_enabled or not main.pad.auto_fire_active:
-		_fail_msg("ship select or auto_fire toggle failed to sync")
-	print("[selftest] ship & auto-fire sync ok")
+	if save_data == null or save_data.selected_ship != "storm":
+		_fail_msg("ship select failed to sync")
+	print("[selftest] ship selector ok")
 
-	# Test 20:9 tall phone expand layout
-	main.get_window().size = Vector2i(720, 1600)
-	await process_frame
-	main._layout_for_viewport()
-	if main.arena.size.y < 1050.0:
+	# Verify UI layouts do not overlap on both 16:9 and 20:9 screens
+	for sz in [Vector2i(720, 1280), Vector2i(720, 1600)]:
+		main.get_window().size = sz
+		await process_frame
+		main._layout_for_viewport()
+		var top_bar_rect: Rect2 = main._title_top_bar.get_rect()
+		var hero_rect: Rect2 = main._title_hero.get_rect()
+		var hint_ctrl := main.title_panel.get_node_or_null("Hint") as Control
+		if top_bar_rect.end.y > hero_rect.position.y + 1.0:
+			_fail_msg("Title top bar overlaps hero on %s" % str(sz))
+		if hint_ctrl != null and hero_rect.end.y > hint_ctrl.position.y + 4.0:
+			_fail_msg("Title hero overlaps hint on %s: hero_end=%.1f hint_top=%.1f" % [str(sz), hero_rect.end.y, hint_ctrl.position.y])
+		if main._hud_bar.get_rect().end.y > main.arena.position.y + 1.0:
+			_fail_msg("HUD bar overlaps arena on %s" % str(sz))
+	if main.arena.size.y < 1100.0:
 		_fail_msg("expand layout did not grow arena height on 20:9 screen: %s" % str(main.arena))
-	print("[selftest] 20:9 expand layout ok: arena=%s" % str(main.arena))
+	print("[selftest] 16:9 & 20:9 UI layout non-overlap ok: arena=%s" % str(main.arena))
 
 	if main.has_method("_start_game"):
 		main._start_game()
@@ -62,8 +78,19 @@ func _run() -> void:
 	if enemies.is_empty():
 		_fail_msg("expected enemies to spawn after portal warning")
 
+	# Verify auto-fire shoots automatically when an enemy is locked (without holding fire)
+	await create_timer(0.28).timeout
+	var player_bullets := 0
+	for c in main.world.get_children():
+		if c is Bullet and c.from_player:
+			player_bullets += 1
+	if player_bullets == 0 and main.kills == 0:
+		_fail_msg("always-on auto-fire did not shoot locked enemy")
+	print("[selftest] live auto-fire combat ok (bullets=%d kills=%d)" % [player_bullets, main.kills])
+
 	# Test low-HP danger glow
 	main.player.hp = 1
+	await process_frame
 	await process_frame
 	if main.vfx.low_hp_danger < 0.9:
 		_fail_msg("low_hp_danger did not activate at 1 HP")
@@ -146,10 +173,8 @@ func _run() -> void:
 		_fail_msg("selecting upgrade did not resume into next wave")
 	print("[selftest] upgrade draft + reroll ok: picked=%s wave=%d" % [first_id, main.wave])
 
-	# Reset settings cleanly
 	if save_data != null:
 		save_data.set_selected_ship("vanguard")
-		save_data.set_auto_fire(false)
 
 	if main.has_method("_clear_hitstop"):
 		main._clear_hitstop()
@@ -205,9 +230,9 @@ func _test_wave_director() -> void:
 
 
 func _test_update_semver() -> void:
-	if not UpdateChecker.is_newer("v2.1.1", "2.1.0"):
-		_fail_msg("semver failed 2.1.1 > 2.1.0")
-	if UpdateChecker.is_newer("v2.1.0", "2.1.0") or UpdateChecker.is_newer("v2.0.9", "2.1.0"):
+	if not UpdateChecker.is_newer("v2.2.1", "2.2.0"):
+		_fail_msg("semver failed 2.2.1 > 2.2.0")
+	if UpdateChecker.is_newer("v2.2.0", "2.2.0") or UpdateChecker.is_newer("v2.1.9", "2.2.0"):
 		_fail_msg("semver false positive")
 	print("[selftest] update semver ok")
 
@@ -244,44 +269,31 @@ func _test_multitouch(main: Node) -> void:
 	if pad == null:
 		_fail_msg("VirtualPad missing")
 		return
-	var joy_pos := Vector2(116, 120)
-	var fire_pos: Vector2 = pad.btn_fire.position + pad.btn_fire.size * 0.5
+	var joy_pos := Vector2(124, 126)
 	var special_pos: Vector2 = pad.btn_special.position + pad.btn_special.size * 0.5
 	var miss_pos := Vector2(float(pad.size.x) - 10.0, 10.0)
 
 	pad.debug_apply_touch(0, true, joy_pos)
-	if pad.move_vec.length() < 0.01:
-		pad.debug_apply_drag(0, Vector2(160, 80))
+	pad.debug_apply_drag(0, Vector2(180, 86))
 	if pad.move_vec.length() < 0.2:
 		_fail_msg("floating joystick touch+drag did not produce move_vec, got %s" % pad.move_vec)
-	pad.debug_apply_touch(1, true, fire_pos)
-	if not pad.fire_held:
-		_fail_msg("fire button was not held while joystick is active")
+	# Press Special simultaneously while moving!
+	pad.debug_apply_touch(1, true, special_pos)
+	if not pad._special_queue:
+		_fail_msg("special button did not queue while joystick is active")
+	pad.debug_apply_touch(1, false, special_pos)
+	if pad.move_vec.length() < 0.2:
+		_fail_msg("releasing special cancelled joystick move_vec")
 	pad.debug_apply_touch(0, false, joy_pos)
-	if not pad.fire_held:
-		_fail_msg("releasing move finger cancelled fire")
 	if pad.move_vec.length() > 0.01:
 		_fail_msg("move_vec not cleared after joystick release")
-	pad.debug_apply_touch(2, true, special_pos)
-	if not pad._special_queue:
-		_fail_msg("special button did not queue while fire is held")
-	if not pad.fire_held:
-		_fail_msg("special press cancelled fire")
-	pad.debug_apply_touch(2, false, special_pos)
-	pad.debug_apply_touch(1, false, fire_pos)
-	if pad.fire_held:
-		_fail_msg("fire_held stuck after release")
-	pad.debug_apply_touch(3, true, miss_pos)
-	pad.debug_apply_touch(3, false, miss_pos)
-	pad.debug_apply_touch(4, true, fire_pos)
-	if not pad.fire_held:
-		_fail_msg("fire press after a missed touch failed")
-	pad.debug_apply_touch(4, false, fire_pos)
+	pad.debug_apply_touch(2, true, miss_pos)
+	pad.debug_apply_touch(2, false, miss_pos)
 	var xf: Transform2D = pad.get_global_transform_with_canvas()
-	var world_pt := xf * fire_pos
+	var world_pt: Vector2 = xf * special_pos
 	var back: Vector2 = pad._to_local(world_pt)
-	if back.distance_to(fire_pos) > 0.75:
-		_fail_msg("pad _to_local mismatch: %s vs %s" % [back, fire_pos])
+	if back.distance_to(special_pos) > 0.75:
+		_fail_msg("pad _to_local mismatch: %s vs %s" % [back, special_pos])
 	print("[selftest] multitouch pad ok")
 
 
