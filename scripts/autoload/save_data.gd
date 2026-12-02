@@ -12,6 +12,7 @@ var bgm_muted: bool = false
 var sfx_muted: bool = false
 var haptics_enabled: bool = true
 var selected_ship: String = "vanguard"
+var difficulty: String = "overclock"
 
 
 func _ready() -> void:
@@ -30,6 +31,7 @@ func load_data() -> void:
 		sfx_muted = bool(cfg.get_value("settings", "sfx_muted", false))
 		haptics_enabled = bool(cfg.get_value("settings", "haptics_enabled", true))
 		selected_ship = str(cfg.get_value("settings", "selected_ship", "vanguard"))
+		difficulty = str(cfg.get_value("settings", "difficulty", "overclock"))
 
 
 func save_all() -> void:
@@ -43,6 +45,7 @@ func save_all() -> void:
 	cfg.set_value("settings", "sfx_muted", sfx_muted)
 	cfg.set_value("settings", "haptics_enabled", haptics_enabled)
 	cfg.set_value("settings", "selected_ship", selected_ship)
+	cfg.set_value("settings", "difficulty", difficulty)
 	cfg.save(PATH)
 
 
@@ -81,4 +84,9 @@ func set_haptics_enabled(enabled: bool) -> void:
 
 func set_selected_ship(ship_id: String) -> void:
 	selected_ship = ship_id
+	save_all()
+
+
+func set_difficulty(diff_id: String) -> void:
+	difficulty = diff_id
 	save_all()

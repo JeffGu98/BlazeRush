@@ -11,6 +11,7 @@ var score: int = 0
 var combo: int = 0
 var max_combo: int = 0
 var kills: int = 0
+var graze_count: int = 0
 var _vampire_counter: int = 0
 var combo_timer: float = 0.0
 var wave: int = 0
@@ -24,6 +25,7 @@ var _wave_timer: float = 0.0
 var _spawn_queue: Array[int] = []
 var _pending_portals: Array[Dictionary] = []
 var _burn_zones: Array[Dictionary] = []
+var _pending_blasts: Array[Dictionary] = []
 var _boss_hp_map: Dictionary = {}
 var _spawn_cd: float = 0.0
 var _trauma: float = 0.0
@@ -67,6 +69,8 @@ var _ship_buttons: Array[Button] = []
 var _ship_previews: Array[UiTheme.ShipPreview] = []
 var _ship_trait_panel: Panel
 var _ship_trait_label: Label
+var _diff_buttons: Array[Button] = []
+var _diff_desc_label: Label
 var _version_pill: Panel
 
 var _upgrade_panel: Control
@@ -430,36 +434,36 @@ func _build_title_ui() -> void:
 	# Centered vertical hero stack (mathematically overlap-free across 16:9 & 20:9!)
 	_title_hero = VBoxContainer.new()
 	_title_hero.name = "HeroStack"
-	_title_hero.add_theme_constant_override("separation", 16)
+	_title_hero.add_theme_constant_override("separation", 11)
 	title_panel.add_child(_title_hero)
 
 	# 1. Flame Emblem + Title + Subtitle
 	var brand_box := VBoxContainer.new()
 	brand_box.alignment = BoxContainer.ALIGNMENT_CENTER
-	brand_box.add_theme_constant_override("separation", 4)
+	brand_box.add_theme_constant_override("separation", 2)
 	_title_hero.add_child(brand_box)
 
 	var emblem_wrap := CenterContainer.new()
 	var emblem := UiTheme.FlameEmblem.new()
-	emblem.custom_minimum_size = Vector2(72, 72)
+	emblem.custom_minimum_size = Vector2(62, 62)
 	emblem_wrap.add_child(emblem)
 	brand_box.add_child(emblem_wrap)
 
 	var title_main := Label.new()
 	title_main.text = "烈焰突袭"
 	title_main.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	UiTheme.style_label(title_main, 54, UiTheme.ACCENT_BLAZE, true, true)
+	UiTheme.style_label(title_main, 50, UiTheme.ACCENT_BLAZE, true, true)
 	brand_box.add_child(title_main)
 
 	var title_en := Label.new()
 	title_en.text = "BLAZE RUSH  ·  全自动锁敌肉鸽动作"
 	title_en.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	UiTheme.style_label(title_en, 15, UiTheme.TEXT_SECONDARY, true)
+	UiTheme.style_label(title_en, 14, UiTheme.TEXT_SECONDARY, true)
 	brand_box.add_child(title_en)
 
 	# 2. Best Records 3-column glass card
 	var stat_card := Panel.new()
-	stat_card.custom_minimum_size = Vector2(0, 78)
+	stat_card.custom_minimum_size = Vector2(0, 68)
 	stat_card.add_theme_stylebox_override("panel", UiTheme.make_glass_box(
 		UiTheme.BG_CARD, Color(1.0, 0.56, 0.24, 0.30), 16, 1, 8
 	))
@@ -503,7 +507,7 @@ func _build_title_ui() -> void:
 
 	var ship_row := HBoxContainer.new()
 	ship_row.name = "ShipSelector"
-	ship_row.custom_minimum_size = Vector2(0, 148)
+	ship_row.custom_minimum_size = Vector2(0, 134)
 	ship_row.add_theme_constant_override("separation", 12)
 	_title_hero.add_child(ship_row)
 
@@ -560,7 +564,7 @@ func _build_title_ui() -> void:
 		cv.add_child(rl)
 
 	_ship_trait_panel = Panel.new()
-	_ship_trait_panel.custom_minimum_size = Vector2(0, 42)
+	_ship_trait_panel.custom_minimum_size = Vector2(0, 36)
 	_ship_trait_panel.add_theme_stylebox_override("panel", UiTheme.make_glass_box(
 		Color(0.08, 0.08, 0.14, 0.85), Color(1, 1, 1, 0.12), 12, 1, 0
 	))
@@ -570,20 +574,46 @@ func _build_title_ui() -> void:
 	_ship_trait_label.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_ship_trait_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_ship_trait_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	UiTheme.style_label(_ship_trait_label, 15, UiTheme.TEXT_PRIMARY, true)
+	UiTheme.style_label(_ship_trait_label, 14, UiTheme.TEXT_PRIMARY, true)
 	_ship_trait_panel.add_child(_ship_trait_label)
+
+	# 3.5 Difficulty 3-pill selector
+	var diff_row := HBoxContainer.new()
+	diff_row.name = "DifficultySelector"
+	diff_row.custom_minimum_size = Vector2(0, 44)
+	diff_row.add_theme_constant_override("separation", 10)
+	_title_hero.add_child(diff_row)
+
+	_diff_buttons.clear()
+	for tier in Difficulty.TIERS:
+		var did := str(tier["id"])
+		var db := Button.new()
+		db.name = "DiffBtn_" + did
+		db.focus_mode = Control.FOCUS_NONE
+		db.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		db.text = str(tier["name"])
+		db.add_theme_font_override("font", UiTheme.font_bold())
+		db.add_theme_font_size_override("font_size", 17)
+		db.pressed.connect(_select_difficulty.bind(did))
+		diff_row.add_child(db)
+		_diff_buttons.append(db)
+
+	_diff_desc_label = Label.new()
+	_diff_desc_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	UiTheme.style_label(_diff_desc_label, 13, UiTheme.TEXT_SECONDARY, true)
+	_title_hero.add_child(_diff_desc_label)
 
 	# 4. Primary Start CTA reparented into hero stack
 	btn_start.reparent(_title_hero, false)
 	btn_start.text = "开始突袭"
-	btn_start.custom_minimum_size = Vector2(0, 74)
-	btn_start.add_theme_font_size_override("font_size", 28)
+	btn_start.custom_minimum_size = Vector2(0, 68)
+	btn_start.add_theme_font_size_override("font_size", 26)
 	UiTheme.style_primary_button(btn_start, UiTheme.ACCENT_BLAZE, 18)
 
 	# Clean bottom hint
 	var hint := title_panel.get_node_or_null("Hint") as Label
 	if hint:
-		hint.text = "左手滑动移动 · 自动锁敌开火 · 右下释放必杀\n桌面：WASD 移动 · K / Shift 必杀 · Esc 暂停"
+		hint.text = "左手滑动移动 · 贴身擦弹充能 · 右下释放必杀\n桌面：WASD 移动 · K / Shift 必杀 · Esc 暂停"
 		UiTheme.style_label(hint, 14, UiTheme.TEXT_MUTED, false)
 
 
@@ -868,6 +898,7 @@ func _build_gameover_ui() -> void:
 	col.add_child(_over_title_btn)
 
 	_refresh_ship_buttons()
+	_refresh_difficulty_buttons()
 	_refresh_setting_buttons()
 
 
@@ -967,8 +998,8 @@ func _layout_for_viewport() -> void:
 		ver_lbl.size = Vector2(92.0, 36.0)
 
 	var hero_w := minf(vp.x - 44.0, 620.0)
-	var hero_h := 650.0
-	var hero_top := clampf((vp.y - _safe_bottom - 110.0 - (st + 68.0) - hero_h) * 0.5 + st + 68.0, st + 72.0, 260.0)
+	var hero_h := 660.0
+	var hero_top := clampf((vp.y - _safe_bottom - 108.0 - (st + 64.0) - hero_h) * 0.5 + st + 64.0, st + 66.0, 260.0)
 	_title_hero.position = Vector2(cx - hero_w * 0.5, hero_top)
 	_title_hero.size = Vector2(hero_w, hero_h)
 
@@ -1055,6 +1086,30 @@ func _select_ship(ship_id: String) -> void:
 		player.apply_ship_visual(ship_id)
 	Sfx.play("click", 1.08)
 	_refresh_ship_buttons()
+
+
+func _select_difficulty(diff_id: String) -> void:
+	SaveData.set_difficulty(diff_id)
+	Sfx.play("click", 1.12)
+	_refresh_difficulty_buttons()
+
+
+func _refresh_difficulty_buttons() -> void:
+	var cur := SaveData.difficulty
+	var cur_tier := Difficulty.get_tier(cur)
+	if _diff_desc_label != null:
+		_diff_desc_label.text = "%s模式：%s" % [str(cur_tier["name"]), str(cur_tier["desc"])]
+		_diff_desc_label.add_theme_color_override("font_color", (cur_tier["color"] as Color).lightened(0.18))
+	for i in mini(_diff_buttons.size(), Difficulty.TIERS.size()):
+		var b: Button = _diff_buttons[i]
+		var t: Dictionary = Difficulty.TIERS[i]
+		var selected := str(t["id"]) == cur
+		var col: Color = t["color"]
+		b.add_theme_color_override("font_color", Color(0.08, 0.04, 0.02) if selected else UiTheme.TEXT_SECONDARY)
+		if selected:
+			UiTheme.style_primary_button(b, col, 12)
+		else:
+			UiTheme.style_secondary_button(b, Color(0.095, 0.088, 0.165, 0.88), Color(0.42, 0.44, 0.58, 0.30), 12)
 
 
 func _refresh_ship_buttons() -> void:
@@ -1188,6 +1243,7 @@ func _show_title() -> void:
 	player.reset_state(arena.get_center(), upgrades)
 	player.visible = true
 	_refresh_ship_buttons()
+	_refresh_difficulty_buttons()
 	_refresh_setting_buttons()
 
 
@@ -1216,6 +1272,7 @@ func _start_game() -> void:
 	combo = 0
 	max_combo = 0
 	kills = 0
+	graze_count = 0
 	_vampire_counter = 0
 	combo_timer = 0.0
 	wave = 0
@@ -1242,6 +1299,7 @@ func _clear_world_entities() -> void:
 	_spawn_queue.clear()
 	_pending_portals.clear()
 	_burn_zones.clear()
+	_pending_blasts.clear()
 	_boss_hp_map.clear()
 	if vfx != null:
 		vfx.clear_combat()
@@ -1258,8 +1316,8 @@ func _begin_wave() -> void:
 		add_trauma(0.45)
 	else:
 		Bgm.to_play()
-	_spawn_queue = WaveDirector.build_queue(wave)
-	_spawn_cd = 0.15
+	_spawn_queue = WaveDirector.build_queue(wave, SaveData.difficulty)
+	_spawn_cd = 0.12
 	_boss_hp_map.clear()
 	_boss_box.visible = false
 	_reposition_hud_pills()
@@ -1538,6 +1596,7 @@ func _process(delta: float) -> void:
 			p.update_pickup(delta, player, mag_r, arena)
 
 	_update_burn_zones(delta)
+	_update_pending_blasts(delta)
 
 	if state == State.GAMEOVER:
 		return
@@ -1571,11 +1630,16 @@ func _process(delta: float) -> void:
 
 	_spawn_cd -= delta
 	if _spawn_cd <= 0.0 and not _spawn_queue.is_empty():
-		var next_kind: int = _spawn_queue.pop_front()
-		_queue_portal_spawn(next_kind)
-		_spawn_cd = WaveDirector.spawn_interval(wave)
+		var batch := WaveDirector.burst_size(wave, SaveData.difficulty)
+		var base_edge := randi() % 4
+		for b_idx in batch:
+			if _spawn_queue.is_empty():
+				break
+			var next_kind: int = _spawn_queue.pop_front()
+			_queue_portal_spawn(next_kind, (base_edge + b_idx) % 4)
+		_spawn_cd = WaveDirector.spawn_interval(wave, SaveData.difficulty)
 
-	if _spawn_queue.is_empty() and _pending_portals.is_empty() and get_tree().get_nodes_in_group("enemies").is_empty():
+	if _spawn_queue.is_empty() and _pending_portals.is_empty() and _pending_blasts.is_empty() and get_tree().get_nodes_in_group("enemies").is_empty():
 		state = State.WAVE_CLEAR
 		_wave_timer = WAVE_BREAK
 		_boss_box.visible = false
@@ -1603,11 +1667,61 @@ func _update_burn_zones(delta: float) -> void:
 			_burn_zones.remove_at(i)
 
 
-func _queue_portal_spawn(kind: int) -> void:
-	var pos := _pick_spawn_pos(kind)
+func _update_pending_blasts(delta: float) -> void:
+	for i in range(_pending_blasts.size() - 1, -1, -1):
+		var hz := _pending_blasts[i]
+		hz["t"] = float(hz["t"]) - delta
+		if float(hz["t"]) <= 0.0:
+			_pending_blasts.remove_at(i)
+			var pos: Vector2 = hz["pos"]
+			var rad := float(hz["r"])
+			add_trauma(0.32)
+			Sfx.play("nova", 1.35, -5.0)
+			if vfx != null:
+				vfx.spawn_ring(pos, Color(1.0, 0.34, 0.16), 12.0, rad * 1.1, 0.25, 4.5)
+				vfx.spawn_sparks(pos, Color(1.0, 0.56, 0.18), Vector2.ZERO, 16, 130.0, 290.0)
+			if is_instance_valid(player) and player.alive and pos.distance_to(player.global_position) <= rad:
+				player.take_damage(1, pos)
+
+
+func _on_blast_armed(pos: Vector2, radius: float, duration: float) -> void:
+	_pending_blasts.append({"pos": pos, "r": radius, "t": duration})
+	if vfx != null:
+		vfx.spawn_blast_zone(pos, radius, duration)
+
+
+func _on_boss_enraged(enemy: Enemy) -> void:
+	add_trauma(0.50)
+	flash.color = Color(1.0, 0.22, 0.32, 1.0)
+	flash.modulate.a = 0.28
+	_show_banner("⚡ 领主二阶段 · 狂暴！")
+	if vfx != null:
+		vfx.spawn_ring(enemy.global_position, Color(1.0, 0.25, 0.42), 20.0, 125.0, 0.42, 5.5)
+		vfx.spawn_text(enemy.global_position, "狂暴！", Color(1.0, 0.32, 0.45), 24)
+
+
+func on_bullet_grazed(pos: Vector2) -> void:
+	if state != State.PLAYING or not is_instance_valid(player) or not player.alive:
+		return
+	graze_count += 1
+	var smult := float(Difficulty.get_tier(SaveData.difficulty)["score_mult"])
+	score += int(round(50.0 * smult))
+	player.add_charge(0.045)
+	if combo >= 2:
+		combo_timer = maxf(combo_timer, 1.8)
+	Sfx.play("click", 1.55, -8.5)
+	Haptics.pulse(8, 0.22)
+	if vfx != null:
+		vfx.spawn_graze(pos)
+		vfx.spawn_text(pos, "擦弹!", UiTheme.ACCENT_CYAN, 16)
+	_update_hud()
+
+
+func _queue_portal_spawn(kind: int, edge_hint: int = -1) -> void:
+	var pos := _pick_spawn_pos(kind, edge_hint)
 	var col := Color(1.0, 0.32, 0.3)
 	var rad := 24.0
-	var dur := 0.42
+	var dur := 0.38
 	match kind:
 		Enemy.Kind.SHOOTER:
 			col = Color(0.75, 0.4, 1.0)
@@ -1618,42 +1732,48 @@ func _queue_portal_spawn(kind: int) -> void:
 			col = Color(1.0, 0.25, 0.7)
 		Enemy.Kind.SPLITTER:
 			col = Color(0.28, 0.9, 1.0)
+		Enemy.Kind.BOMBER:
+			col = Color(1.0, 0.44, 0.14)
+			rad = 26.0
 		Enemy.Kind.BOSS, Enemy.Kind.BOSS_TWIN, Enemy.Kind.BOSS_ARBITER:
 			col = Color(0.75, 0.35, 1.0) if kind == Enemy.Kind.BOSS_ARBITER else (Color(0.28, 0.88, 1.0) if kind == Enemy.Kind.BOSS_TWIN else Color(1.0, 0.35, 0.18))
 			rad = 44.0
-			dur = 0.75
+			dur = 0.70
 	if vfx != null:
 		vfx.spawn_portal(pos, col, dur, rad)
 	_pending_portals.append({"kind": kind, "pos": pos, "t": dur})
 
 
-func _pick_spawn_pos(kind: int) -> Vector2:
+func _pick_spawn_pos(kind: int, edge_hint: int = -1) -> Vector2:
 	if kind == Enemy.Kind.BOSS_TWIN:
 		var side := -1.0 if (_spawn_queue.has(Enemy.Kind.BOSS_TWIN)) else 1.0
 		return Vector2(arena.get_center().x + side * minf(160.0, arena.size.x * 0.26), arena.position.y + 115.0)
 	if Enemy.is_boss_kind(kind):
 		return Vector2(arena.get_center().x, arena.position.y + 110.0)
-	for _attempt in 6:
-		var edge := randi() % 4
+	for attempt in 6:
+		var edge := edge_hint if (attempt == 0 and edge_hint >= 0) else (randi() % 4)
 		var pos := Vector2.ZERO
 		match edge:
 			0: pos = Vector2(randf_range(arena.position.x + 36, arena.end.x - 36), arena.position.y + 28)
 			1: pos = Vector2(randf_range(arena.position.x + 36, arena.end.x - 36), arena.end.y - 28)
 			2: pos = Vector2(arena.position.x + 28, randf_range(arena.position.y + 36, arena.end.y - 36))
 			_: pos = Vector2(arena.end.x - 28, randf_range(arena.position.y + 36, arena.end.y - 36))
-		if pos.distance_to(player.global_position) > 150.0:
+		if pos.distance_to(player.global_position) > 165.0:
 			return pos
 	return Vector2(arena.position.x + 36, arena.position.y + 36)
 
 
-func _materialize_enemy(kind: int, pos: Vector2) -> Enemy:
+func _materialize_enemy(kind: int, pos: Vector2, force_elite: bool = false) -> Enemy:
 	var e: Enemy = ENEMY_SCENE.instantiate()
 	world.add_child(e)
-	e.setup(kind as Enemy.Kind, pos, player, arena, wave)
+	var is_elite := force_elite or WaveDirector.roll_elite(wave, kind, SaveData.difficulty)
+	e.setup(kind as Enemy.Kind, pos, player, arena, wave, SaveData.difficulty, is_elite)
 	e.killed.connect(_on_enemy_killed)
 	e.split_requested.connect(_on_enemy_split)
+	e.blast_armed.connect(_on_blast_armed)
 	if Enemy.is_boss_kind(kind):
 		e.boss_hp_changed.connect(_on_boss_hp_changed)
+		e.boss_enraged.connect(_on_boss_enraged)
 		_boss_hp_map[e.get_instance_id()] = {"hp": e.hp, "max": e.max_hp}
 		_refresh_boss_bar()
 	_update_hud()
@@ -1661,6 +1781,12 @@ func _materialize_enemy(kind: int, pos: Vector2) -> Enemy:
 
 
 func _on_enemy_split(pos: Vector2, count: int) -> void:
+	call_deferred("_spawn_split_minis", pos, count)
+
+
+func _spawn_split_minis(pos: Vector2, count: int) -> void:
+	if state != State.PLAYING:
+		return
 	for i in count:
 		var offset := Vector2(cos(TAU * float(i) / float(count)), sin(TAU * float(i) / float(count))) * 18.0
 		_materialize_enemy(Enemy.Kind.MINI, pos + offset)
@@ -1707,7 +1833,8 @@ func _on_enemy_killed(enemy: Enemy, points: int) -> void:
 	max_combo = maxi(max_combo, combo)
 	combo_timer = 2.6
 	var mult := 1 + mini(combo / 5, 4)
-	var gained := points * mult
+	var smult := float(Difficulty.get_tier(SaveData.difficulty)["score_mult"])
+	var gained := int(round(float(points * mult) * smult))
 	score += gained
 
 	var is_boss := Enemy.is_boss_kind(enemy.kind)
@@ -1783,6 +1910,7 @@ func _trigger_chain_lightning(origin: Vector2, exclude: Node = null) -> void:
 
 
 func _maybe_spawn_pickup(enemy: Enemy) -> void:
+	var heal_m := float(Difficulty.get_tier(SaveData.difficulty)["heal_drop_mult"])
 	if Enemy.is_boss_kind(enemy.kind):
 		_spawn_pickup(Pickup.Kind.HEAL, enemy.global_position + Vector2(-24, 0))
 		_spawn_pickup(Pickup.Kind.OVERDRIVE, enemy.global_position + Vector2(24, 0))
@@ -1790,19 +1918,27 @@ func _maybe_spawn_pickup(enemy: Enemy) -> void:
 			_spawn_pickup(Pickup.Kind.ENERGY, enemy.global_position)
 		return
 	var roll := randf()
-	var low_hp := player.hp <= maxi(2, player.max_hp / 2)
-	if enemy.kind == Enemy.Kind.BRUISER:
-		if roll < (0.42 if low_hp else 0.24):
+	var low_hp := player.hp <= maxi(1, player.max_hp / 2)
+	if enemy.is_elite:
+		if roll < (0.34 if low_hp else 0.16) * heal_m:
 			_spawn_pickup(Pickup.Kind.HEAL, enemy.global_position)
-		elif roll < 0.65:
+		elif roll < 0.55:
 			_spawn_pickup(Pickup.Kind.OVERDRIVE, enemy.global_position)
 		else:
 			_spawn_pickup(Pickup.Kind.ENERGY, enemy.global_position)
-	elif roll < (0.10 if low_hp else 0.04):
+		return
+	if enemy.kind == Enemy.Kind.BRUISER:
+		if roll < (0.28 if low_hp else 0.14) * heal_m:
+			_spawn_pickup(Pickup.Kind.HEAL, enemy.global_position)
+		elif roll < 0.42:
+			_spawn_pickup(Pickup.Kind.OVERDRIVE, enemy.global_position)
+		elif roll < 0.78:
+			_spawn_pickup(Pickup.Kind.ENERGY, enemy.global_position)
+	elif roll < (0.06 if low_hp else 0.025) * heal_m:
 		_spawn_pickup(Pickup.Kind.HEAL, enemy.global_position)
-	elif roll < 0.14:
+	elif roll < 0.08:
 		_spawn_pickup(Pickup.Kind.OVERDRIVE, enemy.global_position)
-	elif roll < 0.42:
+	elif roll < 0.30:
 		_spawn_pickup(Pickup.Kind.ENERGY, enemy.global_position)
 
 
@@ -1955,7 +2091,8 @@ func _on_player_died() -> void:
 	var new_rec := bool(rec["new_best_score"]) or bool(rec["new_best_wave"])
 	_over_badge_pill.visible = new_rec
 	var ship_name := str(upgrades.ship.get("name", "烈焰先锋"))
-	_over_ship_sub.text = "出击战机：%s" % ship_name
+	var diff_name := str(Difficulty.get_tier(SaveData.difficulty)["name"])
+	_over_ship_sub.text = "战机：%s   ·   难度：%s   ·   擦弹 %d 次" % [ship_name, diff_name, graze_count]
 
 	if _over_stat_vals.size() >= 4:
 		_over_stat_vals[0].text = str(score)
@@ -2016,7 +2153,8 @@ func _toggle_pause() -> void:
 		state = State.PAUSED
 		_clear_hitstop()
 		var ship_name := str(upgrades.ship.get("name", "烈焰先锋"))
-		_pause_meta.text = "第 %d 波   ·   分数 %d   ·   %s" % [wave, score, ship_name]
+		var diff_name := str(Difficulty.get_tier(SaveData.difficulty)["name"])
+		_pause_meta.text = "第 %d 波  ·  %s  ·  %s  ·  擦弹 %d" % [wave, diff_name, ship_name, graze_count]
 		var tags := upgrades.summary_tags()
 		_pause_build_label.text = ("当前强化：" + " · ".join(tags)) if not tags.is_empty() else "当前强化：尚未选择强化"
 		_refresh_setting_buttons()

@@ -15,6 +15,7 @@ var _rings: Array[Dictionary] = []
 var _portals: Array[Dictionary] = []
 var _scorches: Array[Dictionary] = []
 var _burn_zones: Array[Dictionary] = []
+var _blast_zones: Array[Dictionary] = []
 var _arcs: Array[Dictionary] = []
 var _texts: Array[Dictionary] = []
 var _time: float = 0.0
@@ -47,6 +48,7 @@ func clear_combat() -> void:
 	_portals.clear()
 	_scorches.clear()
 	_burn_zones.clear()
+	_blast_zones.clear()
 	_arcs.clear()
 	_texts.clear()
 	lock_target = null
@@ -71,6 +73,20 @@ func spawn_burn_zone(pos: Vector2, radius: float, duration: float = 3.5) -> void
 		"t": 0.0,
 		"dur": duration,
 	})
+
+
+func spawn_blast_zone(pos: Vector2, radius: float, duration: float = 0.55) -> void:
+	_blast_zones.append({
+		"pos": pos,
+		"r": radius,
+		"t": 0.0,
+		"dur": duration,
+	})
+
+
+func spawn_graze(pos: Vector2) -> void:
+	spawn_ring(pos, Color(0.35, 0.94, 1.0), 6.0, 26.0, 0.18, 2.2)
+	spawn_sparks(pos, Color(0.42, 0.96, 1.0), Vector2.ZERO, 4, 80.0, 150.0)
 
 
 func spawn_ring(pos: Vector2, col: Color, start_r: float, end_r: float, dur: float = 0.26, width: float = 3.5) -> void:
@@ -187,6 +203,7 @@ func _process(delta: float) -> void:
 	_advance_list(_portals, delta, false)
 	_advance_list(_scorches, delta, false)
 	_advance_list(_burn_zones, delta, false)
+	_advance_list(_blast_zones, delta, false)
 	_advance_list(_arcs, delta, false)
 	for i in range(_texts.size() - 1, -1, -1):
 		var item := _texts[i]
@@ -233,6 +250,15 @@ func _draw() -> void:
 		for k in 3:
 			var a := spin + k * TAU / 3.0
 			draw_arc(p, r * 0.65, a, a + 0.9, 12, Color(1.0, 0.85, 0.35, 0.52 * fade), 2.2, true)
+
+	# 2.6 Bomber hazard blast telegraphs (fills outward cleanly before detonating!)
+	for hz in _blast_zones:
+		var u := clampf(float(hz["t"]) / float(hz["dur"]), 0.0, 1.0)
+		var r := float(hz["r"])
+		var p: Vector2 = hz["pos"]
+		draw_circle(p, r * u, Color(1.0, 0.22, 0.16, 0.26 + 0.25 * u))
+		draw_arc(p, r, 0.0, TAU, 36, Color(1.0, 0.36, 0.20, 0.88), 2.6, true)
+		draw_arc(p, r * u, 0.0, TAU, 32, Color(1.0, 0.82, 0.32, 0.78), 2.0, true)
 
 	# 3. Spawn warning portals
 	for p in _portals:

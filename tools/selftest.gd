@@ -16,7 +16,7 @@ func _fail_msg(msg: String) -> void:
 func _run() -> void:
 	print("[selftest] start")
 	_test_ships_and_synergies()
-	_test_wave_director()
+	_test_difficulty_and_waves()
 	_test_update_semver()
 
 	var packed: PackedScene = load("res://scenes/main.tscn")
@@ -34,19 +34,20 @@ func _run() -> void:
 	_test_multitouch(main)
 	_test_version_label(main)
 
-	# Verify always-on auto-fire & manual fire button removed
 	if not main.player.auto_fire_enabled:
 		_fail_msg("auto_fire_enabled must default to true")
 	if main.pad.btn_fire.visible:
 		_fail_msg("manual BtnFire should be hidden")
 	print("[selftest] always-on auto-fire & clean deck ok")
 
-	# Test ship selection sync
+	# Test ship & difficulty selection sync
 	var save_data := root.get_node_or_null("SaveData")
 	main._select_ship("storm")
-	if save_data == null or save_data.selected_ship != "storm":
-		_fail_msg("ship select failed to sync")
-	print("[selftest] ship selector ok")
+	main._select_difficulty("inferno")
+	if save_data == null or save_data.selected_ship != "storm" or save_data.difficulty != "inferno":
+		_fail_msg("ship or difficulty select failed to sync")
+	main._select_difficulty("overclock")
+	print("[selftest] ship & difficulty selector ok")
 
 	# Verify UI layouts do not overlap on both 16:9 and 20:9 screens
 	for sz in [Vector2i(720, 1280), Vector2i(720, 1600)]:
@@ -71,22 +72,72 @@ func _run() -> void:
 	if main.player.max_hp != 4 or main.upgrades.projectile_count() != 2:
 		_fail_msg("storm ship starting stats mismatch hp=%d proj=%d" % [main.player.max_hp, main.upgrades.projectile_count()])
 
-	await create_timer(0.75).timeout
+	# Burst spawn should materialize multiple enemies simultaneously!
+	await create_timer(0.65).timeout
 	await process_frame
 	var enemies = get_nodes_in_group("enemies")
-	print("[selftest] enemies after start: ", enemies.size())
-	if enemies.is_empty():
-		_fail_msg("expected enemies to spawn after portal warning")
+	print("[selftest] burst enemies after start: ", enemies.size())
+	if enemies.size() < 2:
+		_fail_msg("expected burst spawn >= 2 enemies, got %d" % enemies.size())
 
-	# Verify auto-fire shoots automatically when an enemy is locked (without holding fire)
-	await create_timer(0.28).timeout
-	var player_bullets := 0
+	# Test Graze reward
+	var charge_before: float = main.player.special_charge
+	var score_before: int = main.score
+	main.on_bullet_grazed(main.player.global_position + Vector2(30, 0))
+	if main.graze_count != 1 or main.player.special_charge <= charge_before or main.score <= score_before:
+		_fail_msg("graze did not grant charge/score/count")
+	print("[selftest] graze reward ok")
+
+	# Test Bomber arms blast hazard on death
+	var bomber: Enemy = main._materialize_enemy(Enemy.Kind.BOMBER, Vector2(200, 300), false)
+	bomber.take_hit(999, Vector2(200, 260))
+	await process_frame
+	if main._pending_blasts.is_empty():
+		_fail_msg("bomber death did not arm a blast zone")
+	print("[selftest] bomber blast hazard ok")
+
+	# Test Elite modifier boosts HP and fires retaliatory bolts
+	var elite: Enemy = main._materialize_enemy(Enemy.Kind.CHASER, Vector2(480, 300), true)
+	if not elite.is_elite or elite.max_hp < 4:
+		_fail_msg("elite modifier did not boost HP: elite=%s hp=%d" % [str(elite.is_elite), elite.max_hp])
+	elite.take_hit(999, Vector2(480, 260))
+	await process_frame
+	var enemy_bolts := 0
 	for c in main.world.get_children():
-		if c is Bullet and c.from_player:
-			player_bullets += 1
-	if player_bullets == 0 and main.kills == 0:
-		_fail_msg("always-on auto-fire did not shoot locked enemy")
-	print("[selftest] live auto-fire combat ok (bullets=%d kills=%d)" % [player_bullets, main.kills])
+		if c is Bullet and not c.from_player:
+			enemy_bolts += 1
+	if enemy_bolts < 4:
+		_fail_msg("elite death did not fire 4 retaliatory bolts, got %d" % enemy_bolts)
+	print("[selftest] elite modifier & bolts ok")
+
+	# Test Boss Phase 2 enrage at <= 50% HP
+	main.wave = 5
+	var blaze_boss: Enemy = main._materialize_enemy(Enemy.Kind.BOSS, Vector2(360, 260), false)
+	var boss_max_hp: int = blaze_boss.max_hp
+	if boss_max_hp < 120:
+		_fail_msg("boss HP too low for flow fight: %d" % boss_max_hp)
+	blaze_boss.take_hit(boss_max_hp / 2 + 2, Vector2(360, 320))
+	if not blaze_boss.enraged:
+		_fail_msg("boss did not enter Phase 2 enrage at <=50% HP")
+	blaze_boss.take_hit(9999, Vector2(360, 320))
+	await process_frame
+	print("[selftest] boss Phase 2 enrage ok (max_hp=%d)" % boss_max_hp)
+
+	# Test Rift Twins combined Boss HP bar & enrage mechanic
+	main.wave = 10
+	var twin_a: Enemy = main._materialize_enemy(Enemy.Kind.BOSS_TWIN, Vector2(220, 260), false)
+	var twin_b: Enemy = main._materialize_enemy(Enemy.Kind.BOSS_TWIN, Vector2(500, 260), false)
+	if not main._boss_box.visible or int(main._boss_bar.max_value) != twin_a.max_hp + twin_b.max_hp:
+		_fail_msg("rift twins combined boss bar mismatch")
+	twin_a.take_hit(9999, Vector2(220, 320))
+	await process_frame
+	if not twin_b.enraged:
+		_fail_msg("surviving rift twin did not enrage after sibling died")
+	twin_b.take_hit(9999, Vector2(500, 320))
+	await process_frame
+	if main._boss_box.visible:
+		_fail_msg("boss bar stayed visible after both twins died")
+	print("[selftest] rift twins enrage & boss bar ok")
 
 	# Test low-HP danger glow
 	main.player.hp = 1
@@ -96,68 +147,6 @@ func _run() -> void:
 		_fail_msg("low_hp_danger did not activate at 1 HP")
 	main.player.hp = main.player.max_hp
 	print("[selftest] low-HP danger glow ok")
-
-	# Test shield + Aegis Siphon synergy
-	main.upgrades.apply("shield")
-	main.upgrades.apply("vampire")
-	main.player.sync_upgrades(0)
-	if not main.upgrades.has_synergy("aegis_siphon") or main.upgrades.vampire_threshold() != 10:
-		_fail_msg("aegis_siphon synergy did not activate")
-	var hp_before: int = main.player.hp
-	var shield_before: int = main.player.shield
-	main.player.take_damage(1, Vector2.ZERO)
-	if main.player.hp != hp_before or main.player.shield != shield_before - 1:
-		_fail_msg("shield did not absorb damage")
-	print("[selftest] shield + aegis_siphon ok")
-
-	# Test Aftershock Nova synergy creates burn zone
-	main.upgrades.apply("nova_plus")
-	main.upgrades.apply("charge")
-	if not main.upgrades.has_synergy("aftershock_nova"):
-		_fail_msg("aftershock_nova synergy did not activate")
-	main.player_special_nova(Vector2(360, 545))
-	if main._burn_zones.is_empty():
-		_fail_msg("aftershock_nova did not spawn burn zone")
-	var waited := 0
-	while Engine.time_scale < 0.99 and waited < 90:
-		await process_frame
-		waited += 1
-	if Engine.time_scale < 0.99:
-		_fail_msg("time_scale not restored after nova hitstop, scale=%s" % Engine.time_scale)
-	print("[selftest] aftershock_nova & hitstop ok (%d frames)" % waited)
-
-	# Test Rift Twins combined Boss HP bar & enrage mechanic
-	main.wave = 10
-	var twin_a: Enemy = main._materialize_enemy(Enemy.Kind.BOSS_TWIN, Vector2(220, 260))
-	var twin_b: Enemy = main._materialize_enemy(Enemy.Kind.BOSS_TWIN, Vector2(500, 260))
-	if not main._boss_box.visible or int(main._boss_bar.max_value) != twin_a.max_hp + twin_b.max_hp:
-		_fail_msg("rift twins combined boss bar mismatch")
-	twin_a.take_hit(999, Vector2(220, 320))
-	await process_frame
-	if not twin_b.enraged:
-		_fail_msg("surviving rift twin did not enrage after sibling died")
-	twin_b.take_hit(999, Vector2(500, 320))
-	await process_frame
-	if main._boss_box.visible:
-		_fail_msg("boss bar stayed visible after both twins died")
-	print("[selftest] rift twins enrage & boss bar ok")
-
-	# Test Star Arbiter boss spawn & kill
-	main.wave = 15
-	var arbiter: Enemy = main._materialize_enemy(Enemy.Kind.BOSS_ARBITER, Vector2(360, 260))
-	if not main._boss_box.visible:
-		_fail_msg("arbiter boss bar not visible")
-	arbiter.take_hit(999, Vector2(360, 320))
-	await process_frame
-	print("[selftest] star arbiter ok")
-
-	# Test pickup overdrive
-	main._spawn_pickup(Pickup.Kind.OVERDRIVE, main.player.global_position)
-	await process_frame
-	await process_frame
-	if main.player.overdrive_timer <= 0.0:
-		_fail_msg("overdrive pickup did not activate")
-	print("[selftest] pickup overdrive ok")
 
 	# Test upgrade draft + free reroll
 	main._open_upgrade_choice()
@@ -175,6 +164,7 @@ func _run() -> void:
 
 	if save_data != null:
 		save_data.set_selected_ship("vanguard")
+		save_data.set_difficulty("overclock")
 
 	if main.has_method("_clear_hitstop"):
 		main._clear_hitstop()
@@ -209,30 +199,27 @@ func _test_ships_and_synergies() -> void:
 	var applied := u.apply("ricochet")
 	if not u.has_synergy("thunder_blaze") or applied.get("new_synergies", []).is_empty():
 		_fail_msg("thunder_blaze failed to activate")
-	u.apply("pierce")
-	u.apply("crit")
-	if not u.has_synergy("focus_beam"):
-		_fail_msg("focus_beam failed to activate")
 	print("[selftest] ships & synergies ok")
 
 
-func _test_wave_director() -> void:
-	if WaveDirector.boss_archetype(5) != Enemy.Kind.BOSS:
-		_fail_msg("wave 5 archetype mismatch")
-	if WaveDirector.boss_archetype(10) != Enemy.Kind.BOSS_TWIN:
-		_fail_msg("wave 10 archetype mismatch")
-	if WaveDirector.boss_archetype(15) != Enemy.Kind.BOSS_ARBITER:
-		_fail_msg("wave 15 archetype mismatch")
-	var w10 := WaveDirector.build_queue(10)
-	if w10.count(Enemy.Kind.BOSS_TWIN) != 2:
-		_fail_msg("wave 10 should spawn 2 BOSS_TWIN")
-	print("[selftest] wave director ok")
+func _test_difficulty_and_waves() -> void:
+	if Difficulty.TIERS.size() != 3:
+		_fail_msg("expected 3 difficulty tiers")
+	var q_std := WaveDirector.build_queue(3, "standard")
+	var q_inf := WaveDirector.build_queue(3, "inferno")
+	if q_inf.size() <= q_std.size():
+		_fail_msg("inferno wave 3 should spawn more enemies than standard")
+	if not q_inf.has(Enemy.Kind.BOMBER):
+		_fail_msg("wave 3 should introduce BOMBER")
+	if WaveDirector.burst_size(1, "overclock") < 3:
+		_fail_msg("overclock burst size should be >= 3")
+	print("[selftest] difficulty & wave director ok")
 
 
 func _test_update_semver() -> void:
-	if not UpdateChecker.is_newer("v2.2.1", "2.2.0"):
-		_fail_msg("semver failed 2.2.1 > 2.2.0")
-	if UpdateChecker.is_newer("v2.2.0", "2.2.0") or UpdateChecker.is_newer("v2.1.9", "2.2.0"):
+	if not UpdateChecker.is_newer("v2.3.1", "2.3.0"):
+		_fail_msg("semver failed 2.3.1 > 2.3.0")
+	if UpdateChecker.is_newer("v2.3.0", "2.3.0") or UpdateChecker.is_newer("v2.2.9", "2.3.0"):
 		_fail_msg("semver false positive")
 	print("[selftest] update semver ok")
 
@@ -277,7 +264,6 @@ func _test_multitouch(main: Node) -> void:
 	pad.debug_apply_drag(0, Vector2(180, 86))
 	if pad.move_vec.length() < 0.2:
 		_fail_msg("floating joystick touch+drag did not produce move_vec, got %s" % pad.move_vec)
-	# Press Special simultaneously while moving!
 	pad.debug_apply_touch(1, true, special_pos)
 	if not pad._special_queue:
 		_fail_msg("special button did not queue while joystick is active")

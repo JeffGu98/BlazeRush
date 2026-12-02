@@ -12,7 +12,7 @@ const MAX_HP := 5
 const MOVE_SPEED := 325.0
 const FIRE_COOLDOWN := 0.165
 const SPECIAL_COST := 1.0
-const INVULN_TIME := 0.85
+const INVULN_TIME := 0.68
 const BULLET_SCENE: PackedScene = preload("res://scenes/bullet.tscn")
 
 var hp: int = MAX_HP
@@ -236,7 +236,7 @@ func _clamp_to_arena() -> void:
 
 func _find_target() -> Node2D:
 	var nearest: Node2D = null
-	var best := 760.0 * 760.0
+	var best := 580.0 * 580.0
 	for e in get_tree().get_nodes_in_group("enemies"):
 		if not is_instance_valid(e) or e.get("alive") == false:
 			continue
